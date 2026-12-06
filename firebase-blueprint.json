@@ -1,0 +1,159 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile, workspace preferences, account security flags, and optional JWT API handle.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "Display name shown in profile." },
+        "email": { "type": "string", "description": "User email address." },
+        "preferredTheme": {
+          "type": "string",
+          "enum": ["CYBER_DARK", "CYBER_LIGHT", "SYSTEM"],
+          "description": "UI theme preference."
+        },
+        "preferredLanguage": { "type": "string", "description": "Preferred programming language for docs sidebar." },
+        "defaultMusicStyle": { "type": "string", "description": "Default AI music generation style." },
+        "sidebarAutoFetch": { "type": "boolean", "description": "Whether docs sidebar auto-fetches on topic change." },
+        "immersiveWeb": { "type": "boolean", "description": "Whether CyberLab web view starts in immersive mode." },
+        "jwtUsername": { "type": "string", "description": "Optional registered JWT API handle." },
+        "passkeysAuthEnabled": { "type": "boolean", "description": "Whether Google Passkeys sign-in is enabled." },
+        "alwaysOnlineAccountServer": { "type": "boolean", "description": "Whether always-online account server sync is enabled for registered devices." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "preferredTheme",
+        "preferredLanguage",
+        "defaultMusicStyle",
+        "sidebarAutoFetch",
+        "immersiveWeb",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProjectActivity": {
+      "title": "ProjectActivity",
+      "description": "Recorded workspace activity event for the protected user profile history.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "actionType": {
+          "type": "string",
+          "enum": ["FILE_EDIT", "DOC_FETCH", "MUSIC_GEN", "AUTH_EVENT", "WEB_VISIT"],
+          "description": "Category of project activity."
+        },
+        "title": { "type": "string", "description": "Short activity summary." },
+        "detail": { "type": "string", "description": "Additional context." },
+        "topic": { "type": "string", "description": "Associated file or topic." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of activity." }
+      },
+      "required": ["userId", "actionType", "title", "detail", "topic", "createdAt"]
+    },
+    "MusicTrack": {
+      "title": "MusicTrack",
+      "description": "AI-generated musical composition playable via on-device synthesis.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "title": { "type": "string", "description": "Generated track title." },
+        "category": {
+          "type": "string",
+          "enum": ["SOUNDTRACK", "JINGLE", "BACKGROUND"],
+          "description": "Music category."
+        },
+        "mood": { "type": "string", "description": "Musical mood tag." },
+        "prompt": { "type": "string", "description": "User prompt used to generate the track." },
+        "bpm": { "type": "integer", "description": "Tempo in beats per minute (40-220)." },
+        "keySignature": { "type": "string", "description": "Musical key signature." },
+        "instrumentPreset": {
+          "type": "string",
+          "enum": ["SYNTH_WAVE", "CHIPTUNE", "AMBIENT_PAD", "PIANO_LOFI", "BASS_PULSE"],
+          "description": "Synth timbre preset."
+        },
+        "melodyNotes": { "type": "array", "description": "MIDI note steps for melody." },
+        "bassNotes": { "type": "array", "description": "MIDI note steps for bassline." },
+        "linerNotes": { "type": "string", "description": "AI composer production notes." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of creation." }
+      },
+      "required": [
+        "userId",
+        "title",
+        "category",
+        "mood",
+        "prompt",
+        "bpm",
+        "keySignature",
+        "instrumentPreset",
+        "melodyNotes",
+        "bassNotes",
+        "linerNotes",
+        "createdAt"
+      ]
+    },
+    "RegisteredDevice": {
+      "title": "RegisteredDevice",
+      "description": "Registered Android device synced continuously with the always-online account server including firmware telemetry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "deviceName": { "type": "string", "description": "Human-readable device label." },
+        "manufacturer": { "type": "string", "description": "Hardware manufacturer." },
+        "model": { "type": "string", "description": "Hardware model name." },
+        "osVersion": { "type": "string", "description": "Android OS release version." },
+        "sdkInt": { "type": "integer", "description": "Android API SDK level." },
+        "securityPatch": { "type": "string", "description": "Device security patch level date." },
+        "firmwareBuild": { "type": "string", "description": "System firmware build identifier." },
+        "appVersion": { "type": "string", "description": "Installed CyberLab client version." },
+        "syncStatus": {
+          "type": "string",
+          "enum": ["ONLINE_SYNCED", "FIRMWARE_PENDING", "OFFLINE_PAUSED"],
+          "description": "Current firmware/account server synchronization state."
+        },
+        "alwaysOnlineEnabled": { "type": "boolean", "description": "Whether always-online server sync is active for this device." },
+        "biometricProtected": { "type": "boolean", "description": "Whether hardware biometric/device lock is enrolled." },
+        "passkeysReady": { "type": "boolean", "description": "Whether Google Passkeys auth is configured on this device." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of initial registration." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last firmware heartbeat sync." }
+      },
+      "required": [
+        "userId",
+        "deviceName",
+        "manufacturer",
+        "model",
+        "osVersion",
+        "sdkInt",
+        "securityPatch",
+        "firmwareBuild",
+        "appVersion",
+        "syncStatus",
+        "alwaysOnlineEnabled",
+        "biometricProtected",
+        "passkeysReady",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user profile and workspace preferences."
+    },
+    "/users/{userId}/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/ProjectActivity" },
+      "description": "Chronological project activity history for the authenticated user."
+    },
+    "/users/{userId}/tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/MusicTrack" },
+      "description": "Saved AI-generated music tracks belonging to the user."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/RegisteredDevice" },
+      "description": "Already-registered devices with firmware telemetry synced to the always-online account server."
+    }
+  }
+}

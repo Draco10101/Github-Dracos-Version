@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path
+        name="audio_exports"
+        path="audio_exports/" />
+    <cache-path
+        name="csv_exports"
+        path="csv_exports/" />
+    <files-path
+        name="profile_avatars"
+        path="avatars/" />
+</paths>

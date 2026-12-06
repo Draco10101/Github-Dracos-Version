@@ -1,0 +1,32 @@
+<resources>
+    <string name="app_name">CyberLab</string>
+    <string name="nav_workspace">Workspace</string>
+    <string name="nav_music">AI Music</string>
+    <string name="nav_profile">Profile &amp; JWT</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="sign_out">Sign out</string>
+    <string name="cyberlab_url">https://draco10101-cyberlab.ai.studio/</string>
+    <string name="docs_sidebar_title">Contextual Docs</string>
+    <string name="offline_title">CyberLab Offline</string>
+    <string name="retry">Retry</string>
+    <string name="open_in_browser">Open in Browser</string>
+    <string name="biometric_vault_title">Biometric Security Vault</string>
+    <string name="biometric_unlock_action">Unlock with Fingerprint / Face</string>
+    <string name="biometric_enroll_action">Set Up Biometrics</string>
+    <string name="biometric_lock_now_action">Lock Profile &amp; Logs Now</string>
+    <string name="manual_offline_mode_title">Manual Offline Mode</string>
+    <string name="take_avatar_photo">Take Photo</string>
+    <string name="remove_avatar_photo">Remove</string>
+    <string name="passkeys_auth_title">Passkeys Auth with Google</string>
+    <string name="create_google_passkey">Create Google Passkey</string>
+    <string name="device_auth_security_edits_title">Device Auth for Security Changes</string>
+    <string name="always_online_server_title">Always-Online Account Server</string>
+    <string name="registered_devices_title">Already-Registered Devices</string>
+    <string name="sync_device_firmware_action">Sync Device Firmware Now</string>
+    <string name="voice_commands_title">Hands-Free Voice</string>
+    <string name="voice_listen_action">Voice Command</string>
+    <string name="device_sync_pin_title">Device Sync PIN</string>
+    <string name="ecosystem_sync_title">Connected Sync &amp; Accounts</string>
+    <string name="power_users_mode_title">Power Users Mode</string>
+    <string name="biometric_profile_settings_title">Biometric Lock on Profile Settings</string>
+</resources>

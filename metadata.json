@@ -1,0 +1,6 @@
+{
+  "name": "CyberLab",
+  "description": "CyberLab mobile workspace featuring draco10101-cyberlab integration, contextual AI docs sidebar, JWT and Google authentication with protected profile activity, and AI music generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
