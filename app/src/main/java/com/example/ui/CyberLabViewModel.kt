@@ -45,6 +45,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -59,6 +60,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 
 enum class WorkspaceMode { LIVE_WEB, CODE_STUDIO }
 
@@ -345,9 +347,7 @@ class CyberLabViewModel(
     private val _profileSaveMessage = MutableStateFlow<String?>(null)
     val profileSaveMessage: StateFlow<String?> = _profileSaveMessage.asStateFlow()
 
-    private val _biometricReadiness = MutableStateFlow(
-        biometricManager?.evaluateReadiness() ?: BiometricReadiness.NOT_ENROLLED
-    )
+    private val _biometricReadiness = MutableStateFlow(BiometricReadiness.NOT_ENROLLED)
     private val _biometricUnlocked = MutableStateFlow(biometricManager == null)
     private val _profileSettingsUnlocked = MutableStateFlow(biometricManager == null)
     private val _biometricUnlockedAtMs = MutableStateFlow<Long?>(null)
@@ -405,6 +405,11 @@ class CyberLabViewModel(
     private var lastLoadedDocsKey: String? = null
 
     init {
+        viewModelScope.launch(Dispatchers.Default) {
+            biometricManager?.let {
+                _biometricReadiness.value = it.evaluateReadiness()
+            }
+        }
         ensureProfileInitialized()
         refreshFirebaseJwtToken()
         onSchedulePeriodicSync()
@@ -454,16 +459,9 @@ class CyberLabViewModel(
 
     private fun observeAlwaysOnlineFirmwareSync() {
         viewModelScope.launch {
-            val initialSnapshot = deviceSnapshotProvider()
+            val initialSnapshot = withContext(Dispatchers.Default) { deviceSnapshotProvider() }
             _currentDeviceId.value = initialSnapshot.deviceId
             _currentDeviceFirmwareSummary.value = initialSnapshot.compactFirmwareLabel()
-            if (alwaysOnlineServerEnabled.value && !manualOfflineMode.value) {
-                syncCurrentDeviceInternal(
-                    snapshot = initialSnapshot,
-                    alwaysOnlineEnabled = true,
-                    logActivityEvent = false
-                )
-            }
             combine(
                 alwaysOnlineServerEnabled,
                 networkAvailabilityFlow,

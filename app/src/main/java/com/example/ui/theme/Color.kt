@@ -39,3 +39,10 @@ val CyberOnTertiaryLight = Color(0xFFFFFFFF)
 val CyberOnBackgroundLight = Color(0xFF0F172A)
 val CyberOnSurfaceVariantLight = Color(0xFF475569)
 val CyberErrorLight = Color(0xFFDC2626)
+
+// Official Google 'G' Emblem Accents
+val GoogleMarkBlue = Color(0xFF4285F4)
+val GoogleMarkRed = Color(0xFFEA4335)
+val GoogleMarkYellow = Color(0xFFFBBC05)
+val GoogleMarkGreen = Color(0xFF34A853)
+

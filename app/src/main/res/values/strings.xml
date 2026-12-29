@@ -29,4 +29,14 @@
     <string name="ecosystem_sync_title">Connected Sync &amp; Accounts</string>
     <string name="power_users_mode_title">Power Users Mode</string>
     <string name="biometric_profile_settings_title">Biometric Lock on Profile Settings</string>
+    <string name="login_brand_eyebrow">CYBERLAB STUDIO • FIREBASE AUTH</string>
+    <string name="login_headline">Welcome Back</string>
+    <string name="login_card_title">Sign in to your workspace</string>
+    <string name="login_card_subtitle">Continue with your Google account to unlock live cloud sync, contextual Gemini docs, and AI audio tools.</string>
+    <string name="login_checking_session">Checking session…</string>
+    <string name="login_signing_in">Signing in with Google…</string>
+    <string name="login_sign_in_with_passkey">Sign in with Passkey</string>
+    <string name="login_or_divider">or</string>
+    <string name="login_security_footer">Protected by Firebase Authentication &amp; Jetpack Credential Manager</string>
+    <string name="login_dismiss_error">Dismiss</string>
 </resources>

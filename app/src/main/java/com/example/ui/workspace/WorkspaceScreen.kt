@@ -51,6 +51,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -77,6 +78,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -446,26 +448,40 @@ fun WorkspaceScreen(
                                 onSwitchToStudio = { viewModel.setWorkspaceMode(WorkspaceMode.CODE_STUDIO) }
                             )
                         } else {
-                            CyberLabWebView(
-                                initialUrl = "https://draco10101-cyberlab.ai.studio/",
-                                onWebViewCreated = { webViewRef = it },
-                                onProgressChanged = { loadProgress = it },
-                                onUrlChanged = { url, title ->
-                                    currentUrl = url
-                                    canGoBack = webViewRef?.canGoBack() == true
-                                    viewModel.updateWebTopic(title?.takeIf { it.isNotBlank() } ?: url)
-                                },
-                                onPageLoaded = { url, cert ->
-                                    sslCert = cert
-                                    canGoBack = webViewRef?.canGoBack() == true
-                                    viewModel.logWebVisit(url)
-                                },
-                                onError = { msg -> pageError = msg },
-                                onFileChooser = { callback ->
-                                    pendingFileChooserCallback = callback
-                                    fileChooserLauncher.launch(arrayOf("*/*"))
+                            var isWebViewReady by remember { mutableStateOf(false) }
+                            androidx.compose.runtime.LaunchedEffect(Unit) {
+                                withFrameMillis { }
+                                isWebViewReady = true
+                            }
+                            if (isWebViewReady) {
+                                CyberLabWebView(
+                                    initialUrl = "https://draco10101-cyberlab.ai.studio/",
+                                    onWebViewCreated = { webViewRef = it },
+                                    onProgressChanged = { loadProgress = it },
+                                    onUrlChanged = { url, title ->
+                                        currentUrl = url
+                                        canGoBack = webViewRef?.canGoBack() == true
+                                        viewModel.updateWebTopic(title?.takeIf { it.isNotBlank() } ?: url)
+                                    },
+                                    onPageLoaded = { url, cert ->
+                                        sslCert = cert
+                                        canGoBack = webViewRef?.canGoBack() == true
+                                        viewModel.logWebVisit(url)
+                                    },
+                                    onError = { msg -> pageError = msg },
+                                    onFileChooser = { callback ->
+                                        pendingFileChooserCallback = callback
+                                        fileChooserLauncher.launch(arrayOf("*/*"))
+                                    }
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
                                 }
-                            )
+                            }
                         }
                     } else {
                         // Code & Topic Studio Editor

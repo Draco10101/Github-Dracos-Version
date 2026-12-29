@@ -45,6 +45,8 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Date
@@ -682,10 +684,9 @@ class CyberLabRepository(
                 )
             )
 
-            val committed = withTimeoutOrNull(FIRESTORE_WRITE_TIMEOUT_MS) {
-                try {
-                    val remoteSnap = docRef.get(Source.SERVER).await()
-                    if (remoteSnap.exists()) {
+            val committed = deviceWriteMutex.withLock {
+                withTimeoutOrNull(FIRESTORE_WRITE_TIMEOUT_MS) {
+                    try {
                         val updatePayload = mapOf(
                             "deviceName" to safeDeviceName,
                             "manufacturer" to safeManufacturer,
@@ -701,8 +702,6 @@ class CyberLabRepository(
                             "passkeysReady" to passkeysReady,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
-                        docRef.update(updatePayload).await()
-                    } else {
                         val createPayload = mapOf(
                             "userId" to uid,
                             "deviceName" to safeDeviceName,
@@ -720,18 +719,42 @@ class CyberLabRepository(
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
-                        docRef.set(createPayload).await()
+                        val needsReset = db.runTransaction { transaction ->
+                            val remoteSnap = transaction.get(docRef)
+                            if (remoteSnap.exists()) {
+                                val existingCreatedAt = remoteSnap.get("createdAt") as? Timestamp
+                                val existingUserId = remoteSnap.getString("userId")
+                                if (existingCreatedAt == null || existingUserId != uid) {
+                                    true
+                                } else {
+                                    transaction.update(docRef, updatePayload)
+                                    false
+                                }
+                            } else {
+                                transaction.set(docRef, createPayload)
+                                false
+                            }
+                        }.await()
+                        if (needsReset) {
+                            docRef.delete().await()
+                            db.runTransaction { transaction ->
+                                if (!transaction.get(docRef).exists()) {
+                                    transaction.set(docRef, createPayload)
+                                }
+                                null
+                            }.await()
+                        }
+                        true
+                    } catch (e: FirebaseFirestoreException) {
+                        if (isTransientFailure(e)) {
+                            Log.w(TAG, "Device registration deferred while Firestore server unavailable", e)
+                            false
+                        } else {
+                            throw e
+                        }
                     }
-                    true
-                } catch (e: FirebaseFirestoreException) {
-                    if (isTransientFailure(e)) {
-                        Log.w(TAG, "Device registration deferred while Firestore server unavailable", e)
-                        false
-                    } else {
-                        throw e
-                    }
-                }
-            } ?: false
+                } ?: false
+            }
 
             if (committed) {
                 val syncedNow = System.currentTimeMillis()
@@ -908,49 +931,68 @@ class CyberLabRepository(
                     val safeFirmware = deviceEntity.firmwareBuild.trim().ifBlank { "android-build" }.take(120)
                     val safeAppVer = deviceEntity.appVersion.trim().ifBlank { "1.0" }.take(40)
                     val targetStatus = if (deviceEntity.alwaysOnlineEnabled) "ONLINE_SYNCED" else "OFFLINE_PAUSED"
-                    val committed = withTimeoutOrNull(FIRESTORE_SYNC_TIMEOUT_MS) {
-                        val existingDoc = docRef.get(Source.SERVER).await()
-                        if (existingDoc.exists()) {
-                            docRef.update(
-                                mapOf(
-                                    "deviceName" to safeDeviceName,
-                                    "manufacturer" to safeManufacturer,
-                                    "model" to safeModel,
-                                    "osVersion" to safeOsVersion,
-                                    "sdkInt" to safeSdkInt,
-                                    "securityPatch" to safePatch,
-                                    "firmwareBuild" to safeFirmware,
-                                    "appVersion" to safeAppVer,
-                                    "syncStatus" to targetStatus,
-                                    "alwaysOnlineEnabled" to deviceEntity.alwaysOnlineEnabled,
-                                    "biometricProtected" to deviceEntity.biometricProtected,
-                                    "passkeysReady" to deviceEntity.passkeysReady,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            ).await()
-                        } else {
-                            docRef.set(
-                                mapOf(
-                                    "userId" to uid,
-                                    "deviceName" to safeDeviceName,
-                                    "manufacturer" to safeManufacturer,
-                                    "model" to safeModel,
-                                    "osVersion" to safeOsVersion,
-                                    "sdkInt" to safeSdkInt,
-                                    "securityPatch" to safePatch,
-                                    "firmwareBuild" to safeFirmware,
-                                    "appVersion" to safeAppVer,
-                                    "syncStatus" to targetStatus,
-                                    "alwaysOnlineEnabled" to deviceEntity.alwaysOnlineEnabled,
-                                    "biometricProtected" to deviceEntity.biometricProtected,
-                                    "passkeysReady" to deviceEntity.passkeysReady,
-                                    "createdAt" to FieldValue.serverTimestamp(),
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            ).await()
-                        }
-                        true
-                    } ?: false
+                    val committed = deviceWriteMutex.withLock {
+                        withTimeoutOrNull(FIRESTORE_SYNC_TIMEOUT_MS) {
+                            val updatePayload = mapOf(
+                                "deviceName" to safeDeviceName,
+                                "manufacturer" to safeManufacturer,
+                                "model" to safeModel,
+                                "osVersion" to safeOsVersion,
+                                "sdkInt" to safeSdkInt,
+                                "securityPatch" to safePatch,
+                                "firmwareBuild" to safeFirmware,
+                                "appVersion" to safeAppVer,
+                                "syncStatus" to targetStatus,
+                                "alwaysOnlineEnabled" to deviceEntity.alwaysOnlineEnabled,
+                                "biometricProtected" to deviceEntity.biometricProtected,
+                                "passkeysReady" to deviceEntity.passkeysReady,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                            val createPayload = mapOf(
+                                "userId" to uid,
+                                "deviceName" to safeDeviceName,
+                                "manufacturer" to safeManufacturer,
+                                "model" to safeModel,
+                                "osVersion" to safeOsVersion,
+                                "sdkInt" to safeSdkInt,
+                                "securityPatch" to safePatch,
+                                "firmwareBuild" to safeFirmware,
+                                "appVersion" to safeAppVer,
+                                "syncStatus" to targetStatus,
+                                "alwaysOnlineEnabled" to deviceEntity.alwaysOnlineEnabled,
+                                "biometricProtected" to deviceEntity.biometricProtected,
+                                "passkeysReady" to deviceEntity.passkeysReady,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                            val needsReset = db.runTransaction { transaction ->
+                                val existingDoc = transaction.get(docRef)
+                                if (existingDoc.exists()) {
+                                    val existingCreatedAt = existingDoc.get("createdAt") as? Timestamp
+                                    val existingUserId = existingDoc.getString("userId")
+                                    if (existingCreatedAt == null || existingUserId != uid) {
+                                        true
+                                    } else {
+                                        transaction.update(docRef, updatePayload)
+                                        false
+                                    }
+                                } else {
+                                    transaction.set(docRef, createPayload)
+                                    false
+                                }
+                            }.await()
+                            if (needsReset) {
+                                docRef.delete().await()
+                                db.runTransaction { transaction ->
+                                    if (!transaction.get(docRef).exists()) {
+                                        transaction.set(docRef, createPayload)
+                                    }
+                                    null
+                                }.await()
+                            }
+                            true
+                        } ?: false
+                    }
                     if (committed) {
                         dao.markRegisteredDeviceSynced(uid, deviceEntity.deviceId, targetStatus, System.currentTimeMillis())
                         syncedCount++
@@ -1256,6 +1298,7 @@ class CyberLabRepository(
         const val TAG = "CyberLabRepo"
         const val FIRESTORE_WRITE_TIMEOUT_MS = 5_000L
         const val FIRESTORE_SYNC_TIMEOUT_MS = 5_000L
+        val deviceWriteMutex = Mutex()
         val VALID_DOC_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]{1,128}$")
         val VALID_ACTIVITY_ACTIONS = setOf("FILE_EDIT", "DOC_FETCH", "MUSIC_GEN", "AUTH_EVENT", "WEB_VISIT")
         val VALID_TRACK_CATEGORIES = setOf("SOUNDTRACK", "JINGLE", "BACKGROUND")
