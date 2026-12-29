@@ -89,6 +89,78 @@ class CyberLabVoiceAndSyncPinTest {
 
         val openSync = VoiceCommandParser.parse("open device sync")
         assertEquals(CyberLabVoiceCommand.OpenDeviceSync, openSync)
+
+        assertEquals(
+            CyberLabVoiceCommand.MoveDirection(com.example.voice.NavigationDirection.RIGHT),
+            VoiceCommandParser.parse("move right")
+        )
+        assertEquals(
+            CyberLabVoiceCommand.MoveDirection(com.example.voice.NavigationDirection.LEFT),
+            VoiceCommandParser.parse("move left")
+        )
+        assertEquals(
+            CyberLabVoiceCommand.MoveDirection(com.example.voice.NavigationDirection.BACK),
+            VoiceCommandParser.parse("go back")
+        )
+        assertEquals(
+            CyberLabVoiceCommand.ServerControl(com.example.voice.ServerVoiceAction.KILL),
+            VoiceCommandParser.parse("kill server")
+        )
+        assertEquals(
+            CyberLabVoiceCommand.ServerControl(com.example.voice.ServerVoiceAction.START),
+            VoiceCommandParser.parse("start server")
+        )
+        assertEquals(
+            CyberLabVoiceCommand.ServerControl(com.example.voice.ServerVoiceAction.SYNC_NOW),
+            VoiceCommandParser.parse("sync now")
+        )
+        assertEquals(
+            CyberLabVoiceCommand.ServerControl(com.example.voice.ServerVoiceAction.STATUS),
+            VoiceCommandParser.parse("server status")
+        )
+        assertEquals(
+            CyberLabVoiceCommand.OpenDiagnosticsLab,
+            VoiceCommandParser.parse("open bug lab")
+        )
+        assertEquals(
+            CyberLabVoiceCommand.SwitchWorkspaceMode(com.example.voice.WorkspaceModeVoiceTarget.CODE_STUDIO),
+            VoiceCommandParser.parse("switch to code studio")
+        )
+    }
+
+    @Test
+    fun `AppErrorRecorder redacts secrets and builds Markdown and JSON bug reports`() {
+        com.example.data.diagnostics.AppErrorRecorder.clearAll()
+        val ev = com.example.data.diagnostics.AppErrorRecorder.record(
+            severity = com.example.data.diagnostics.ErrorSeverity.HIGH,
+            source = com.example.data.diagnostics.ErrorSource.MANUAL_FINDING,
+            title = "Auth header leak",
+            detail = "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret password=hunter2",
+            targetPath = "/api/profile",
+            category = "Auth/Security",
+            reproSteps = "Call endpoint with verbose logging enabled."
+        )
+        assertFalse(ev.detail.contains("hunter2"))
+        assertFalse(ev.detail.contains("eyJhbGciOiJIUzI1NiJ9"))
+        assertTrue(ev.detail.contains("[REDACTED]"))
+
+        val md = com.example.data.diagnostics.AppErrorRecorder.buildMarkdownReport(
+            events = listOf(ev),
+            firmwareSummary = "Android 16",
+            serverOnline = false,
+            pendingSyncCount = 2
+        )
+        assertTrue(md.contains("STOPPED / OFFLINE"))
+        assertTrue(md.contains("Auth header leak"))
+
+        val json = com.example.data.diagnostics.AppErrorRecorder.buildJsonReport(
+            events = listOf(ev),
+            firmwareSummary = "Android 16",
+            serverOnline = true,
+            pendingSyncCount = 0
+        )
+        assertTrue(json.contains("\"findingsCount\": 1"))
+        com.example.data.diagnostics.AppErrorRecorder.clearAll()
     }
 
     @Test

@@ -15,6 +15,24 @@ enum class SidebarVoiceAction {
     PREVIOUS_FILE
 }
 
+enum class NavigationDirection {
+    RIGHT,
+    LEFT,
+    BACK
+}
+
+enum class ServerVoiceAction {
+    KILL,
+    START,
+    SYNC_NOW,
+    STATUS
+}
+
+enum class WorkspaceModeVoiceTarget {
+    LIVE_WEB,
+    CODE_STUDIO
+}
+
 sealed interface CyberLabVoiceCommand {
     data class GenerateMusic(
         val prompt: String,
@@ -24,6 +42,14 @@ sealed interface CyberLabVoiceCommand {
     data class PlaybackControl(val play: Boolean) : CyberLabVoiceCommand
 
     data class NavigateTab(val tab: CyberLabTab) : CyberLabVoiceCommand
+
+    data class MoveDirection(val direction: NavigationDirection) : CyberLabVoiceCommand
+
+    data class ServerControl(val action: ServerVoiceAction) : CyberLabVoiceCommand
+
+    data class SwitchWorkspaceMode(val target: WorkspaceModeVoiceTarget) : CyberLabVoiceCommand
+
+    data object OpenDiagnosticsLab : CyberLabVoiceCommand
 
     data class SidebarControl(
         val action: SidebarVoiceAction,
@@ -42,7 +68,79 @@ object VoiceCommandParser {
         if (raw.isBlank()) return CyberLabVoiceCommand.Unknown("")
         val lower = raw.lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
 
-        // 1. Music generation voice commands
+        // 1. Server & sync runtime controls (highest priority for instant stop/kill)
+        val killServerTriggers = listOf(
+            "kill server",
+            "stop server",
+            "shut down server",
+            "shutdown server",
+            "terminate server",
+            "pause server",
+            "disconnect server",
+            "disable server",
+            "turn off server",
+            "kill sync",
+            "stop sync",
+            "go offline"
+        )
+        if (killServerTriggers.any { lower.contains(it) }) {
+            return CyberLabVoiceCommand.ServerControl(ServerVoiceAction.KILL)
+        }
+        val startServerTriggers = listOf(
+            "start server",
+            "resume server",
+            "restart server",
+            "connect server",
+            "enable server",
+            "turn on server",
+            "bring server online",
+            "go online",
+            "resume sync"
+        )
+        if (startServerTriggers.any { lower.contains(it) }) {
+            return CyberLabVoiceCommand.ServerControl(ServerVoiceAction.START)
+        }
+        if (lower.contains("sync server") || lower == "sync now" || lower.contains("force sync")) {
+            return CyberLabVoiceCommand.ServerControl(ServerVoiceAction.SYNC_NOW)
+        }
+        if (lower.contains("server status") || lower.contains("sync status") || lower.contains("check server")) {
+            return CyberLabVoiceCommand.ServerControl(ServerVoiceAction.STATUS)
+        }
+
+        // 2. Directional navigation ("move right", "move left", "go back")
+        val moveRightTriggers = listOf(
+            "move right",
+            "go right",
+            "swipe right",
+            "tab right",
+            "next tab",
+            "next screen",
+            "step right",
+            "right"
+        )
+        if (moveRightTriggers.any { lower == it || lower.contains("move right") || lower.contains("go right") || lower.contains("next tab") || lower.contains("next screen") || lower.contains("swipe right") }) {
+            return CyberLabVoiceCommand.MoveDirection(NavigationDirection.RIGHT)
+        }
+        val moveLeftTriggers = listOf(
+            "move left",
+            "go left",
+            "swipe left",
+            "tab left",
+            "previous tab",
+            "prev tab",
+            "previous screen",
+            "prev screen",
+            "step left",
+            "left"
+        )
+        if (moveLeftTriggers.any { lower == it || lower.contains("move left") || lower.contains("go left") || lower.contains("previous tab") || lower.contains("prev tab") || lower.contains("previous screen") || lower.contains("swipe left") }) {
+            return CyberLabVoiceCommand.MoveDirection(NavigationDirection.LEFT)
+        }
+        if (lower == "back" || lower == "go back" || lower == "navigate back") {
+            return CyberLabVoiceCommand.MoveDirection(NavigationDirection.BACK)
+        }
+
+        // 3. Music generation voice commands
         val musicTriggers = listOf(
             "generate music",
             "compose music",
@@ -86,15 +184,41 @@ object VoiceCommandParser {
             return CyberLabVoiceCommand.GenerateMusic(prompt = prompt, category = category)
         }
 
-        // 2. Music playback control
-        if (lower == "stop music" || lower == "stop playback" || lower == "pause music" || lower == "mute music") {
+        // 4. Music playback control
+        if (lower == "stop music" || lower == "stop playback" || lower == "pause music" || lower == "mute music" || lower == "stop audio") {
             return CyberLabVoiceCommand.PlaybackControl(play = false)
         }
         if (lower == "play music" || lower == "resume music" || lower == "start music") {
             return CyberLabVoiceCommand.PlaybackControl(play = true)
         }
 
-        // 3. Hands-free sidebar navigation & doc search
+        // 5. Research, Bug Hunting & Error Reporting Lab
+        val diagnosticsTriggers = listOf(
+            "bug lab",
+            "bug report",
+            "bug hunting",
+            "error report",
+            "error log",
+            "show errors",
+            "diagnostics",
+            "open diagnostics",
+            "open research",
+            "research lab",
+            "triage"
+        )
+        if (diagnosticsTriggers.any { lower.contains(it) }) {
+            return CyberLabVoiceCommand.OpenDiagnosticsLab
+        }
+
+        // 6. Workspace mode switch
+        if (lower.contains("code studio") || lower.contains("switch to code") || lower.contains("open editor")) {
+            return CyberLabVoiceCommand.SwitchWorkspaceMode(WorkspaceModeVoiceTarget.CODE_STUDIO)
+        }
+        if (lower.contains("live web") || lower.contains("switch to web") || lower.contains("open web")) {
+            return CyberLabVoiceCommand.SwitchWorkspaceMode(WorkspaceModeVoiceTarget.LIVE_WEB)
+        }
+
+        // 7. Hands-free sidebar navigation & doc search
         if (lower.contains("close sidebar") || lower.contains("hide sidebar") || lower.contains("close docs") || lower.contains("dismiss sidebar")) {
             return CyberLabVoiceCommand.SidebarControl(SidebarVoiceAction.CLOSE_SIDEBAR)
         }
@@ -135,12 +259,12 @@ object VoiceCommandParser {
             }
         }
 
-        // 4. Device sync / PIN shortcut
+        // 8. Device sync / PIN shortcut
         if (lower.contains("device sync") || lower.contains("sync device") || lower.contains("sync pin") || lower.contains("open pin")) {
             return CyberLabVoiceCommand.OpenDeviceSync
         }
 
-        // 5. Top-level tab / sidebar navigation
+        // 9. Top-level tab navigation
         return when {
             lower.contains("music") || lower.contains("studio") ->
                 CyberLabVoiceCommand.NavigateTab(CyberLabTab.MUSIC)
@@ -158,6 +282,22 @@ object VoiceCommandParser {
         is CyberLabVoiceCommand.GenerateMusic -> "Composing ${command.category.lowercase()}: \"${command.prompt}\""
         is CyberLabVoiceCommand.PlaybackControl -> if (command.play) "Resuming music playback" else "Stopping music playback"
         is CyberLabVoiceCommand.NavigateTab -> "Navigating to ${command.tab.name.lowercase().replaceFirstChar { it.titlecase() }}"
+        is CyberLabVoiceCommand.MoveDirection -> when (command.direction) {
+            NavigationDirection.RIGHT -> "Moving right to next view"
+            NavigationDirection.LEFT -> "Moving left to previous view"
+            NavigationDirection.BACK -> "Navigating back"
+        }
+        is CyberLabVoiceCommand.ServerControl -> when (command.action) {
+            ServerVoiceAction.KILL -> "Stopping server connection & background sync"
+            ServerVoiceAction.START -> "Starting server connection & resuming sync"
+            ServerVoiceAction.SYNC_NOW -> "Triggering immediate cloud sync"
+            ServerVoiceAction.STATUS -> "Checking server & diagnostics status"
+        }
+        is CyberLabVoiceCommand.SwitchWorkspaceMode -> when (command.target) {
+            WorkspaceModeVoiceTarget.LIVE_WEB -> "Switching Workspace to Live Web"
+            WorkspaceModeVoiceTarget.CODE_STUDIO -> "Switching Workspace to Code Studio"
+        }
+        is CyberLabVoiceCommand.OpenDiagnosticsLab -> "Opening Bug & Error Lab"
         is CyberLabVoiceCommand.SidebarControl -> when (command.action) {
             SidebarVoiceAction.OPEN_SIDEBAR -> "Opening sidebar"
             SidebarVoiceAction.CLOSE_SIDEBAR -> "Closing sidebar"

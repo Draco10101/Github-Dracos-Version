@@ -32,11 +32,14 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -67,6 +70,22 @@ class CyberLabRepository(
 
     private val _lastCloudSyncEpochMs = MutableStateFlow<Long?>(null)
     private val _isSyncing = MutableStateFlow(false)
+
+    private val _hasMoreActivities = MutableStateFlow(false)
+    val hasMoreActivities: StateFlow<Boolean> = _hasMoreActivities.asStateFlow()
+    private val _isLoadingMoreActivities = MutableStateFlow(false)
+    val isLoadingMoreActivities: StateFlow<Boolean> = _isLoadingMoreActivities.asStateFlow()
+    private var activitiesCursor: DocumentSnapshot? = null
+    private var activitiesCursorUserId: String? = null
+    private var activitiesPaginatedBeyondFirstPage: Boolean = false
+
+    private val _hasMoreTracks = MutableStateFlow(false)
+    val hasMoreTracks: StateFlow<Boolean> = _hasMoreTracks.asStateFlow()
+    private val _isLoadingMoreTracks = MutableStateFlow(false)
+    val isLoadingMoreTracks: StateFlow<Boolean> = _isLoadingMoreTracks.asStateFlow()
+    private var tracksCursor: DocumentSnapshot? = null
+    private var tracksCursorUserId: String? = null
+    private var tracksPaginatedBeyondFirstPage: Boolean = false
 
     private fun requireMatchedUserId(expectedUserId: String): String {
         val uid = auth.currentUser?.uid
@@ -150,6 +169,10 @@ class CyberLabRepository(
         return try {
             val uid = requireMatchedUserId(userId)
             val docRef = db.collection("users").document(uid)
+            val cached = runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
+            if (cached != null && cached.exists()) {
+                return Result.success(Unit)
+            }
             val existing = docRef.get(Source.SERVER).await()
             if (!existing.exists()) {
                 val safeName = displayName.trim().ifBlank { "CyberLab Operator" }.take(60)
@@ -175,86 +198,6 @@ class CyberLabRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun updatePreferences(
-        userId: String,
-        displayName: String,
-        preferredTheme: String,
-        preferredLanguage: String,
-        defaultMusicStyle: String,
-        sidebarAutoFetch: Boolean,
-        immersiveWeb: Boolean,
-        jwtUsername: String? = null
-    ): Result<Unit> {
-        val path = "users/$userId"
-        return try {
-            val uid = requireMatchedUserId(userId)
-            val safeTheme = if (preferredTheme in listOf("CYBER_DARK", "CYBER_LIGHT", "SYSTEM")) {
-                preferredTheme
-            } else {
-                "CYBER_DARK"
-            }
-            val updates = mutableMapOf<String, Any>(
-                "displayName" to displayName.trim().ifBlank { "CyberLab Operator" }.take(60),
-                "preferredTheme" to safeTheme,
-                "preferredLanguage" to preferredLanguage.trim().ifBlank { "Kotlin" }.take(30),
-                "defaultMusicStyle" to defaultMusicStyle.trim().ifBlank { "Synthwave" }.take(40),
-                "sidebarAutoFetch" to sidebarAutoFetch,
-                "immersiveWeb" to immersiveWeb,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (jwtUsername != null) {
-                updates["jwtUsername"] = jwtUsername.trim().take(40)
-            }
-            db.collection("users").document(uid).update(updates).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun updateJwtUsername(userId: String, jwtUsername: String): Result<Unit> {
-        val path = "users/$userId"
-        return try {
-            val uid = requireMatchedUserId(userId)
-            db.collection("users").document(uid).update(
-                mapOf(
-                    "jwtUsername" to jwtUsername.trim().take(40),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun updatePasskeysEnabled(userId: String, enabled: Boolean): Result<Unit> {
-        val path = "users/$userId"
-        return try {
-            val uid = requireMatchedUserId(userId)
-            withTimeoutOrNull(FIRESTORE_WRITE_TIMEOUT_MS) {
-                db.collection("users").document(uid).update(
-                    mapOf(
-                        "passkeysAuthEnabled" to enabled,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -305,9 +248,11 @@ class CyberLabRepository(
             }
         }
 
-        // Sync live Firestore updates into Room whenever cloud connectivity is available
+        // Sync bounded live Firestore updates into Room whenever cloud connectivity is available
         launch {
             db.collection("users").document(userId).collection("activities")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(ACTIVITY_LIVE_LIMIT)
                 .snapshots()
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -337,13 +282,67 @@ class CyberLabRepository(
                             )
                         }
                     }
-                    if (!snapshot.metadata.isFromCache || entities.isNotEmpty()) {
-                        dao.syncCloudActivities(userId, entities)
+                    val isSameUser = activitiesCursorUserId == userId
+                    if (!isSameUser) {
+                        activitiesPaginatedBeyondFirstPage = false
+                        activitiesCursor = null
+                        activitiesCursorUserId = userId
                     }
-                    if (!snapshot.metadata.isFromCache) {
+                    val fromServer = !snapshot.metadata.isFromCache
+                    val isTruncated = snapshot.documents.size >= ACTIVITY_LIVE_LIMIT.toInt()
+                    if (fromServer && !activitiesPaginatedBeyondFirstPage) {
+                        activitiesCursor = snapshot.documents.lastOrNull()
+                        _hasMoreActivities.value = isTruncated
+                    }
+                    if (fromServer && !isTruncated && !activitiesPaginatedBeyondFirstPage) {
+                        dao.syncCloudActivities(userId, entities)
+                    } else if (entities.isNotEmpty()) {
+                        dao.upsertActivities(entities)
+                    }
+                    if (fromServer) {
                         _lastCloudSyncEpochMs.value = System.currentTimeMillis()
                     }
                 }
+        }
+    }
+
+    suspend fun loadMoreActivities(userId: String): Result<Int> {
+        if (_isLoadingMoreActivities.value || !_hasMoreActivities.value) return Result.success(0)
+        _isLoadingMoreActivities.value = true
+        val path = "users/$userId/activities"
+        return try {
+            val uid = requireMatchedUserId(userId)
+            val cursor = activitiesCursor?.takeIf { activitiesCursorUserId == uid }
+                ?: return Result.success(0).also { _hasMoreActivities.value = false }
+            val snapshot = db.collection("users").document(uid).collection("activities")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .startAfter(cursor)
+                .limit(ACTIVITY_PAGE_SIZE)
+                .get(Source.SERVER)
+                .await()
+            val entities = snapshot.documents.mapNotNull { doc ->
+                val activity = doc.toObject(
+                    ProjectActivity::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                activity?.let { CachedActivityEntity.fromDomain(activity = it, pendingSync = false) }
+            }
+            if (entities.isNotEmpty()) {
+                dao.upsertActivities(entities)
+            }
+            activitiesCursor = snapshot.documents.lastOrNull() ?: activitiesCursor
+            activitiesCursorUserId = uid
+            activitiesPaginatedBeyondFirstPage = true
+            _hasMoreActivities.value = snapshot.documents.size >= ACTIVITY_PAGE_SIZE.toInt()
+            _lastCloudSyncEpochMs.value = System.currentTimeMillis()
+            Result.success(entities.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        } finally {
+            _isLoadingMoreActivities.value = false
         }
     }
 
@@ -431,9 +430,11 @@ class CyberLabRepository(
             }
         }
 
-        // Sync live Firestore track metadata updates into Room
+        // Sync bounded live Firestore track metadata updates into Room
         launch {
             db.collection("users").document(userId).collection("tracks")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(TRACK_LIVE_LIMIT)
                 .snapshots()
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -462,13 +463,67 @@ class CyberLabRepository(
                             )
                         }
                     }
-                    if (!snapshot.metadata.isFromCache || entities.isNotEmpty()) {
-                        dao.syncCloudTracks(userId, entities)
+                    val isSameUser = tracksCursorUserId == userId
+                    if (!isSameUser) {
+                        tracksPaginatedBeyondFirstPage = false
+                        tracksCursor = null
+                        tracksCursorUserId = userId
                     }
-                    if (!snapshot.metadata.isFromCache) {
+                    val fromServer = !snapshot.metadata.isFromCache
+                    val isTruncated = snapshot.documents.size >= TRACK_LIVE_LIMIT.toInt()
+                    if (fromServer && !tracksPaginatedBeyondFirstPage) {
+                        tracksCursor = snapshot.documents.lastOrNull()
+                        _hasMoreTracks.value = isTruncated
+                    }
+                    if (fromServer && !isTruncated && !tracksPaginatedBeyondFirstPage) {
+                        dao.syncCloudTracks(userId, entities)
+                    } else if (entities.isNotEmpty()) {
+                        dao.upsertTracks(entities)
+                    }
+                    if (fromServer) {
                         _lastCloudSyncEpochMs.value = System.currentTimeMillis()
                     }
                 }
+        }
+    }
+
+    suspend fun loadMoreTracks(userId: String): Result<Int> {
+        if (_isLoadingMoreTracks.value || !_hasMoreTracks.value) return Result.success(0)
+        _isLoadingMoreTracks.value = true
+        val path = "users/$userId/tracks"
+        return try {
+            val uid = requireMatchedUserId(userId)
+            val cursor = tracksCursor?.takeIf { tracksCursorUserId == uid }
+                ?: return Result.success(0).also { _hasMoreTracks.value = false }
+            val snapshot = db.collection("users").document(uid).collection("tracks")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .startAfter(cursor)
+                .limit(TRACK_PAGE_SIZE)
+                .get(Source.SERVER)
+                .await()
+            val entities = snapshot.documents.mapNotNull { doc ->
+                val track = doc.toObject(
+                    MusicTrack::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                track?.let { CachedMusicTrackEntity.fromDomain(track = it, pendingSync = false) }
+            }
+            if (entities.isNotEmpty()) {
+                dao.upsertTracks(entities)
+            }
+            tracksCursor = snapshot.documents.lastOrNull() ?: tracksCursor
+            tracksCursorUserId = uid
+            tracksPaginatedBeyondFirstPage = true
+            _hasMoreTracks.value = snapshot.documents.size >= TRACK_PAGE_SIZE.toInt()
+            _lastCloudSyncEpochMs.value = System.currentTimeMillis()
+            Result.success(entities.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        } finally {
+            _isLoadingMoreTracks.value = false
         }
     }
 
@@ -591,6 +646,8 @@ class CyberLabRepository(
 
         launch {
             db.collection("users").document(userId).collection("devices")
+                .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .limit(DEVICE_LIVE_LIMIT)
                 .snapshots()
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -619,10 +676,14 @@ class CyberLabRepository(
                             )
                         }
                     }
-                    if (!snapshot.metadata.isFromCache || entities.isNotEmpty()) {
+                    val fromServer = !snapshot.metadata.isFromCache
+                    val isTruncated = snapshot.documents.size >= DEVICE_LIVE_LIMIT.toInt()
+                    if (fromServer && !isTruncated) {
                         dao.syncCloudRegisteredDevices(userId, entities)
+                    } else if (entities.isNotEmpty()) {
+                        dao.upsertRegisteredDevices(entities)
                     }
-                    if (!snapshot.metadata.isFromCache) {
+                    if (fromServer) {
                         _lastCloudSyncEpochMs.value = System.currentTimeMillis()
                     }
                 }
@@ -784,20 +845,294 @@ class CyberLabRepository(
         }
     }
 
-    suspend fun unregisterDevice(userId: String, deviceId: String): Result<Unit> {
-        val docPath = "users/$userId/devices/$deviceId"
+    private fun buildActivityEntityAndPayload(
+        uid: String,
+        actionType: String,
+        title: String,
+        detail: String,
+        topic: String,
+        activityId: String
+    ): Pair<CachedActivityEntity, Map<String, Any>> {
+        val validAction = actionType.takeIf { it in VALID_ACTIVITY_ACTIONS } ?: "FILE_EDIT"
+        val safeTitle = title.trim().ifBlank { "Workspace Action" }.take(120)
+        val safeDetail = detail.trim().take(400)
+        val safeTopic = topic.trim().take(80)
+        val entity = CachedActivityEntity(
+            id = activityId,
+            userId = uid,
+            actionType = validAction,
+            title = safeTitle,
+            detail = safeDetail,
+            topic = safeTopic,
+            createdAtEpochMs = System.currentTimeMillis(),
+            pendingSync = true
+        )
+        val payload = mapOf(
+            "userId" to uid,
+            "actionType" to validAction,
+            "title" to safeTitle,
+            "detail" to safeDetail,
+            "topic" to safeTopic,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        return entity to payload
+    }
+
+    suspend fun updatePreferencesAndLog(
+        userId: String,
+        displayName: String,
+        preferredTheme: String,
+        preferredLanguage: String,
+        defaultMusicStyle: String,
+        sidebarAutoFetch: Boolean,
+        immersiveWeb: Boolean,
+        jwtUsername: String? = null,
+        activityTitle: String,
+        activityDetail: String,
+        activityTopic: String
+    ): Result<Unit> {
+        val path = "users/$userId"
         return try {
             val uid = requireMatchedUserId(userId)
-            require(deviceId.isNotBlank()) { "Device ID must not be blank" }
-            dao.deleteRegisteredDevice(uid, deviceId)
-            withTimeoutOrNull(FIRESTORE_WRITE_TIMEOUT_MS) {
-                db.collection("users").document(uid).collection("devices").document(deviceId).delete().await()
+            val safeTheme = if (preferredTheme in listOf("CYBER_DARK", "CYBER_LIGHT", "SYSTEM")) {
+                preferredTheme
+            } else {
+                "CYBER_DARK"
+            }
+            val updates = mutableMapOf<String, Any>(
+                "displayName" to displayName.trim().ifBlank { "CyberLab Operator" }.take(60),
+                "preferredTheme" to safeTheme,
+                "preferredLanguage" to preferredLanguage.trim().ifBlank { "Kotlin" }.take(30),
+                "defaultMusicStyle" to defaultMusicStyle.trim().ifBlank { "Synthwave" }.take(40),
+                "sidebarAutoFetch" to sidebarAutoFetch,
+                "immersiveWeb" to immersiveWeb,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (jwtUsername != null) {
+                updates["jwtUsername"] = jwtUsername.trim().take(40)
+            }
+            val userRef = db.collection("users").document(uid)
+            val activityRef = userRef.collection("activities").document()
+            val (localActivity, activityPayload) = buildActivityEntityAndPayload(
+                uid = uid,
+                actionType = "AUTH_EVENT",
+                title = activityTitle,
+                detail = activityDetail,
+                topic = activityTopic,
+                activityId = activityRef.id
+            )
+            dao.upsertActivity(localActivity)
+
+            val batch = db.batch()
+            batch.update(userRef, updates)
+            batch.set(activityRef, activityPayload)
+            batch.commit().await()
+
+            dao.markActivitySynced(uid, activityRef.id)
+            _lastCloudSyncEpochMs.value = System.currentTimeMillis()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateJwtUsernameAndLog(
+        userId: String,
+        jwtUsername: String,
+        activityTitle: String,
+        activityDetail: String,
+        activityTopic: String
+    ): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireMatchedUserId(userId)
+            val userRef = db.collection("users").document(uid)
+            val activityRef = userRef.collection("activities").document()
+            val (localActivity, activityPayload) = buildActivityEntityAndPayload(
+                uid = uid,
+                actionType = "AUTH_EVENT",
+                title = activityTitle,
+                detail = activityDetail,
+                topic = activityTopic,
+                activityId = activityRef.id
+            )
+            dao.upsertActivity(localActivity)
+
+            val batch = db.batch()
+            batch.update(
+                userRef,
+                mapOf(
+                    "jwtUsername" to jwtUsername.trim().take(40),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(activityRef, activityPayload)
+            batch.commit().await()
+
+            dao.markActivitySynced(uid, activityRef.id)
+            _lastCloudSyncEpochMs.value = System.currentTimeMillis()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePasskeysEnabledAndLog(
+        userId: String,
+        enabled: Boolean,
+        activityTitle: String,
+        activityDetail: String,
+        activityTopic: String
+    ): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireMatchedUserId(userId)
+            val userRef = db.collection("users").document(uid)
+            val activityRef = userRef.collection("activities").document()
+            val (localActivity, activityPayload) = buildActivityEntityAndPayload(
+                uid = uid,
+                actionType = "AUTH_EVENT",
+                title = activityTitle,
+                detail = activityDetail,
+                topic = activityTopic,
+                activityId = activityRef.id
+            )
+            dao.upsertActivity(localActivity)
+
+            val committed = withTimeoutOrNull(FIRESTORE_WRITE_TIMEOUT_MS) {
+                val batch = db.batch()
+                batch.update(
+                    userRef,
+                    mapOf(
+                        "passkeysAuthEnabled" to enabled,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.set(activityRef, activityPayload)
+                batch.commit().await()
+                true
+            } ?: false
+
+            if (committed) {
+                dao.markActivitySynced(uid, activityRef.id)
+                _lastCloudSyncEpochMs.value = System.currentTimeMillis()
+            } else {
+                appContext?.let {
+                    CyberLabSyncScheduler.enqueueOfflineSync(it, uid, replaceExisting = true)
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath)
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateAlwaysOnlineAccountServerAndLog(
+        userId: String,
+        enabled: Boolean,
+        activityTitle: String,
+        activityDetail: String,
+        activityTopic: String
+    ): Result<Unit> {
+        val path = "users/$userId"
+        return try {
+            val uid = requireMatchedUserId(userId)
+            val userRef = db.collection("users").document(uid)
+            val activityRef = userRef.collection("activities").document()
+            val (localActivity, activityPayload) = buildActivityEntityAndPayload(
+                uid = uid,
+                actionType = "AUTH_EVENT",
+                title = activityTitle,
+                detail = activityDetail,
+                topic = activityTopic,
+                activityId = activityRef.id
+            )
+            dao.upsertActivity(localActivity)
+
+            val committed = withTimeoutOrNull(FIRESTORE_WRITE_TIMEOUT_MS) {
+                val batch = db.batch()
+                batch.update(
+                    userRef,
+                    mapOf(
+                        "alwaysOnlineAccountServer" to enabled,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.set(activityRef, activityPayload)
+                batch.commit().await()
+                true
+            } ?: false
+
+            if (committed) {
+                dao.markActivitySynced(uid, activityRef.id)
+                _lastCloudSyncEpochMs.value = System.currentTimeMillis()
+            } else {
+                appContext?.let {
+                    CyberLabSyncScheduler.enqueueOfflineSync(it, uid, replaceExisting = true)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unregisterDeviceAndLog(
+        userId: String,
+        deviceId: String
+    ): Result<Unit> {
+        val docPath = "users/$userId/devices/$deviceId"
+        return try {
+            val uid = requireMatchedUserId(userId)
+            require(deviceId.isNotBlank()) { "Device ID must not be blank" }
+            dao.deleteRegisteredDevice(uid, deviceId)
+
+            val userRef = db.collection("users").document(uid)
+            val deviceRef = userRef.collection("devices").document(deviceId)
+            val activityRef = userRef.collection("activities").document()
+            val (localActivity, activityPayload) = buildActivityEntityAndPayload(
+                uid = uid,
+                actionType = "AUTH_EVENT",
+                title = "Unregistered Device",
+                detail = "Removed device $deviceId from always-online account server",
+                topic = "Registered Devices",
+                activityId = activityRef.id
+            )
+            dao.upsertActivity(localActivity)
+
+            val committed = withTimeoutOrNull(FIRESTORE_WRITE_TIMEOUT_MS) {
+                val batch = db.batch()
+                batch.delete(deviceRef)
+                batch.set(activityRef, activityPayload)
+                batch.commit().await()
+                true
+            } ?: false
+
+            if (committed) {
+                dao.markActivitySynced(uid, activityRef.id)
+                _lastCloudSyncEpochMs.value = System.currentTimeMillis()
+            } else {
+                appContext?.let {
+                    CyberLabSyncScheduler.enqueueOfflineSync(it, uid, replaceExisting = true)
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
         }
     }
@@ -817,14 +1152,18 @@ class CyberLabRepository(
             var lastTransientError: Exception? = null
 
             val pendingActivities = dao.getPendingActivities(uid)
-            for (item in pendingActivities) {
+            val validActivities = pendingActivities.filter { item ->
                 if (!VALID_DOC_ID_REGEX.matches(item.id)) {
                     Log.w(TAG, "Skipping malformed local activity ID '${item.id}' during sync.")
                     dao.markActivitySynced(uid, item.id)
-                    continue
+                    false
+                } else {
+                    true
                 }
-                val docRef = db.collection("users").document(uid).collection("activities").document(item.id)
-                try {
+            }
+            val activitiesCol = db.collection("users").document(uid).collection("activities")
+            for (chunk in validActivities.chunked(MAX_BATCH_WRITES)) {
+                val payloads = chunk.map { item ->
                     val validAction = item.actionType.takeIf { it in VALID_ACTIVITY_ACTIONS } ?: "FILE_EDIT"
                     val safeTitle = item.title.trim().ifBlank { "Workspace Action" }.take(120)
                     val safeDetail = item.detail.trim().take(400)
@@ -837,21 +1176,60 @@ class CyberLabRepository(
                         "topic" to safeTopic,
                         "createdAt" to FieldValue.serverTimestamp()
                     )
+                    Triple(item.id, activitiesCol.document(item.id), payload)
+                }
+                try {
                     val committed = withTimeoutOrNull(FIRESTORE_SYNC_TIMEOUT_MS) {
-                        val existing = docRef.get(Source.SERVER).await()
-                        if (!existing.exists()) {
-                            docRef.set(payload).await()
+                        val batch = db.batch()
+                        payloads.forEach { (_, docRef, payload) ->
+                            batch.set(docRef, payload)
                         }
+                        batch.commit().await()
                         true
                     } ?: false
                     if (committed) {
-                        dao.markActivitySynced(uid, item.id)
-                        syncedCount++
+                        dao.markActivitiesSynced(uid, payloads.map { it.first })
+                        syncedCount += payloads.size
                     }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        // One or more docs may already exist from a prior timed-out ACK (allow update: if false).
+                        for ((id, docRef, payload) in payloads) {
+                            try {
+                                val committed = withTimeoutOrNull(FIRESTORE_SYNC_TIMEOUT_MS) {
+                                    val existing = docRef.get(Source.SERVER).await()
+                                    if (!existing.exists()) {
+                                        docRef.set(payload).await()
+                                    }
+                                    true
+                                } ?: false
+                                if (committed) {
+                                    dao.markActivitySynced(uid, id)
+                                    syncedCount++
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (itemError: Exception) {
+                                handleFirestoreError(itemError, OperationType.WRITE, docRef.path)
+                                if (isTransientFailure(itemError)) {
+                                    lastTransientError = itemError
+                                } else if (firstPermanentError == null) {
+                                    firstPermanentError = itemError
+                                }
+                            }
+                        }
+                    } else {
+                        handleFirestoreError(e, OperationType.WRITE, activitiesCol.path)
+                        if (isTransientFailure(e)) {
+                            lastTransientError = e
+                        } else if (firstPermanentError == null) {
+                            firstPermanentError = e
+                        }
+                    }
                 } catch (e: Exception) {
-                    handleFirestoreError(e, OperationType.WRITE, docRef.path)
+                    handleFirestoreError(e, OperationType.WRITE, activitiesCol.path)
                     if (isTransientFailure(e)) {
                         lastTransientError = e
                     } else if (firstPermanentError == null) {
@@ -861,14 +1239,18 @@ class CyberLabRepository(
             }
 
             val pendingTracks = dao.getPendingTracks(uid)
-            for (trackEntity in pendingTracks) {
+            val validTracks = pendingTracks.filter { trackEntity ->
                 if (!VALID_DOC_ID_REGEX.matches(trackEntity.id)) {
                     Log.w(TAG, "Skipping malformed local track ID '${trackEntity.id}' during sync.")
                     dao.markTrackSynced(uid, trackEntity.id)
-                    continue
+                    false
+                } else {
+                    true
                 }
-                val docRef = db.collection("users").document(uid).collection("tracks").document(trackEntity.id)
-                try {
+            }
+            val tracksCol = db.collection("users").document(uid).collection("tracks")
+            for (chunk in validTracks.chunked(MAX_BATCH_WRITES)) {
+                val payloads = chunk.map { trackEntity ->
                     val domain = trackEntity.toDomain()
                     val validCategory = domain.category.takeIf { it in VALID_TRACK_CATEGORIES } ?: "SOUNDTRACK"
                     val validPreset = domain.instrumentPreset.takeIf { it in VALID_TRACK_PRESETS } ?: "SYNTH_WAVE"
@@ -894,21 +1276,59 @@ class CyberLabRepository(
                         "linerNotes" to safeLinerNotes,
                         "createdAt" to FieldValue.serverTimestamp()
                     )
+                    Triple(trackEntity.id, tracksCol.document(trackEntity.id), payload)
+                }
+                try {
                     val committed = withTimeoutOrNull(FIRESTORE_SYNC_TIMEOUT_MS) {
-                        val existing = docRef.get(Source.SERVER).await()
-                        if (!existing.exists()) {
-                            docRef.set(payload).await()
+                        val batch = db.batch()
+                        payloads.forEach { (_, docRef, payload) ->
+                            batch.set(docRef, payload)
                         }
+                        batch.commit().await()
                         true
                     } ?: false
                     if (committed) {
-                        dao.markTrackSynced(uid, trackEntity.id)
-                        syncedCount++
+                        dao.markTracksSynced(uid, payloads.map { it.first })
+                        syncedCount += payloads.size
                     }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        for ((id, docRef, payload) in payloads) {
+                            try {
+                                val committed = withTimeoutOrNull(FIRESTORE_SYNC_TIMEOUT_MS) {
+                                    val existing = docRef.get(Source.SERVER).await()
+                                    if (!existing.exists()) {
+                                        docRef.set(payload).await()
+                                    }
+                                    true
+                                } ?: false
+                                if (committed) {
+                                    dao.markTrackSynced(uid, id)
+                                    syncedCount++
+                                }
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (itemError: Exception) {
+                                handleFirestoreError(itemError, OperationType.WRITE, docRef.path)
+                                if (isTransientFailure(itemError)) {
+                                    lastTransientError = itemError
+                                } else if (firstPermanentError == null) {
+                                    firstPermanentError = itemError
+                                }
+                            }
+                        }
+                    } else {
+                        handleFirestoreError(e, OperationType.WRITE, tracksCol.path)
+                        if (isTransientFailure(e)) {
+                            lastTransientError = e
+                        } else if (firstPermanentError == null) {
+                            firstPermanentError = e
+                        }
+                    }
                 } catch (e: Exception) {
-                    handleFirestoreError(e, OperationType.WRITE, docRef.path)
+                    handleFirestoreError(e, OperationType.WRITE, tracksCol.path)
                     if (isTransientFailure(e)) {
                         lastTransientError = e
                     } else if (firstPermanentError == null) {
@@ -1296,6 +1716,12 @@ class CyberLabRepository(
 
     private companion object {
         const val TAG = "CyberLabRepo"
+        const val ACTIVITY_LIVE_LIMIT = 50L
+        const val ACTIVITY_PAGE_SIZE = 50L
+        const val TRACK_LIVE_LIMIT = 30L
+        const val TRACK_PAGE_SIZE = 30L
+        const val DEVICE_LIVE_LIMIT = 25L
+        const val MAX_BATCH_WRITES = 400
         const val FIRESTORE_WRITE_TIMEOUT_MS = 5_000L
         const val FIRESTORE_SYNC_TIMEOUT_MS = 5_000L
         val deviceWriteMutex = Mutex()

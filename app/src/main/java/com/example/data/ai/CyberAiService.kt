@@ -2,6 +2,10 @@ package com.example.data.ai
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.data.diagnostics.AppErrorRecorder
+import com.example.data.diagnostics.BugTriageAnalysis
+import com.example.data.diagnostics.ErrorSeverity
+import com.example.data.diagnostics.ErrorSource
 import com.example.data.model.ContextualDocBundle
 import com.example.data.model.MusicTrack
 import com.google.firebase.Firebase
@@ -77,6 +81,36 @@ class CyberAiService {
         )
     }
 
+    private val bugTriageSchema = Schema.obj(
+        properties = mapOf(
+            "severity" to Schema.enumeration(
+                values = listOf("Critical", "High", "Medium", "Low", "Info"),
+                description = "Recommended severity rating for the bug or error."
+            ),
+            "likelyRootCause" to Schema.string(description = "Concise technical root-cause hypothesis."),
+            "impactSummary" to Schema.string(description = "Brief defensive summary of user/system impact."),
+            "reproductionChecklist" to Schema.array(
+                items = Schema.string(),
+                description = "3 to 5 clear verification or reproduction steps."
+            ),
+            "remediationSteps" to Schema.array(
+                items = Schema.string(),
+                description = "3 to 5 actionable engineering fixes or hardening steps."
+            ),
+            "reportMarkdown" to Schema.string(description = "Clean markdown summary suitable for an authorized bug report or issue tracker.")
+        )
+    )
+
+    private val bugTriageModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = bugTriageSchema
+            }
+        )
+    }
+
     suspend fun fetchContextualDocs(
         fileName: String,
         topic: String,
@@ -122,6 +156,14 @@ class CyberAiService {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Contextual docs failed", e)
+            AppErrorRecorder.record(
+                severity = ErrorSeverity.MEDIUM,
+                source = ErrorSource.AI_ENGINE,
+                title = "Contextual Docs AI error",
+                detail = e.localizedMessage ?: e.toString(),
+                targetPath = "$fileName ($topic)",
+                category = "AI/Docs"
+            )
             Result.failure(e)
         }
     }
@@ -226,6 +268,83 @@ class CyberAiService {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Music generation failed", e)
+            AppErrorRecorder.record(
+                severity = ErrorSeverity.LOW,
+                source = ErrorSource.AI_ENGINE,
+                title = "AI Music generation error",
+                detail = e.localizedMessage ?: e.toString(),
+                targetPath = category,
+                category = "AI/Music"
+            )
+            Result.failure(e)
+        }
+    }
+
+    suspend fun analyzeBugOrErrorReport(
+        title: String,
+        category: String,
+        detail: String,
+        targetPath: String,
+        reproSteps: String,
+        currentSeverity: String
+    ): Result<BugTriageAnalysis> {
+        return try {
+            val safeTitle = AppErrorRecorder.sanitizeSensitiveText(title)
+            val safeDetail = AppErrorRecorder.sanitizeSensitiveText(detail)
+            val safeTarget = AppErrorRecorder.sanitizeSensitiveText(targetPath)
+            val safeRepro = AppErrorRecorder.sanitizeSensitiveText(reproSteps)
+            val prompt = buildString {
+                appendLine("You are a defensive software reliability and authorized security triage assistant.")
+                appendLine("Analyze this bug report or runtime error, identify likely root causes, suggest safe remediation/hardening steps, and draft a clean issue report. Do NOT include exploit payloads.")
+                appendLine("Title: $safeTitle")
+                appendLine("Category: $category")
+                appendLine("Reported Severity: $currentSeverity")
+                if (safeTarget.isNotBlank()) appendLine("Target/Component: $safeTarget")
+                if (safeDetail.isNotBlank()) appendLine("Details:\n${safeDetail.take(2000)}")
+                if (safeRepro.isNotBlank()) appendLine("Reproduction Steps:\n${safeRepro.take(1200)}")
+            }
+            val response = withTimeout(60_000L) {
+                bugTriageModel.generateContent(prompt)
+            }
+            val jsonText = response.text ?: throw IllegalStateException("Gemini returned an empty triage response.")
+            val json = JSONObject(jsonText)
+            val reproArr = json.optJSONArray("reproductionChecklist")
+            val fixArr = json.optJSONArray("remediationSteps")
+            val reproList = if (reproArr != null) {
+                (0 until reproArr.length()).map { reproArr.getString(it) }
+            } else {
+                emptyList()
+            }
+            val fixList = if (fixArr != null) {
+                (0 until fixArr.length()).map { fixArr.getString(it) }
+            } else {
+                emptyList()
+            }
+            Result.success(
+                BugTriageAnalysis(
+                    severity = json.optString("severity", currentSeverity),
+                    likelyRootCause = json.optString("likelyRootCause", "Unable to determine root cause."),
+                    impactSummary = json.optString("impactSummary", "Requires manual verification."),
+                    reproductionChecklist = reproList,
+                    remediationSteps = fixList,
+                    reportMarkdown = json.optString("reportMarkdown", "")
+                )
+            )
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Bug triage timed out", e)
+            Result.failure(Exception("AI triage timed out. Please retry."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Bug triage failed", e)
+            AppErrorRecorder.record(
+                severity = ErrorSeverity.LOW,
+                source = ErrorSource.AI_ENGINE,
+                title = "AI Bug Triage failed",
+                detail = e.localizedMessage ?: e.toString(),
+                targetPath = targetPath,
+                category = "AI/Triage"
+            )
             Result.failure(e)
         }
     }

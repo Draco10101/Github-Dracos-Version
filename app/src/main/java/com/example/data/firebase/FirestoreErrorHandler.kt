@@ -52,5 +52,22 @@ fun handleFirestoreError(
 
     val jsonString = errorInfoJson.toString()
     Log.e("FirestoreError", "Firestore Error: $jsonString")
+    val severity = when {
+        rootError is FirebaseFirestoreException &&
+            rootError.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+            com.example.data.diagnostics.ErrorSeverity.HIGH
+        rootError is FirebaseFirestoreException &&
+            rootError.code == FirebaseFirestoreException.Code.UNAUTHENTICATED ->
+            com.example.data.diagnostics.ErrorSeverity.HIGH
+        else -> com.example.data.diagnostics.ErrorSeverity.MEDIUM
+    }
+    com.example.data.diagnostics.AppErrorRecorder.record(
+        severity = severity,
+        source = com.example.data.diagnostics.ErrorSource.FIRESTORE,
+        title = "Firestore ${operationType.value.uppercase()} failed",
+        detail = rootError.message ?: rootError.toString(),
+        targetPath = path.orEmpty(),
+        category = "Firestore/Sync"
+    )
     return jsonString
 }

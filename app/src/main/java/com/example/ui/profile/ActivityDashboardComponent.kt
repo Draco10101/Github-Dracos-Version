@@ -116,6 +116,12 @@ fun ActivityAnalyticsScreen(
     val activitiesState by viewModel.activitiesState.collectAsStateWithLifecycle()
     val tracksState by viewModel.tracksState.collectAsStateWithLifecycle()
     val cacheStatus by viewModel.cacheStatus.collectAsStateWithLifecycle()
+    val hasMoreActivities by viewModel.hasMoreActivities.collectAsStateWithLifecycle()
+    val isLoadingMoreActivities by viewModel.isLoadingMoreActivities.collectAsStateWithLifecycle()
+    val analyticsSubTab by viewModel.analyticsSubTab.collectAsStateWithLifecycle()
+    val capturedErrors by viewModel.capturedErrors.collectAsStateWithLifecycle()
+    val triagingEventIds by viewModel.triagingEventIds.collectAsStateWithLifecycle()
+    val diagnosticsMessage by viewModel.diagnosticsMessage.collectAsStateWithLifecycle()
 
     var windowDays by remember { mutableIntStateOf(7) }
     var selectedDayIndex by remember { mutableIntStateOf(-1) }
@@ -366,6 +372,64 @@ fun ActivityAnalyticsScreen(
             }
 
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = analyticsSubTab == 0,
+                    onClick = {
+                        haptics.select()
+                        viewModel.selectAnalyticsSubTab(0)
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                    modifier = Modifier.testTag("analytics_subtab_telemetry")
+                ) {
+                    Text("Telemetry")
+                }
+                SegmentedButton(
+                    selected = analyticsSubTab == 1,
+                    onClick = {
+                        haptics.select()
+                        viewModel.selectAnalyticsSubTab(1)
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                    modifier = Modifier.testTag("analytics_subtab_bug_lab")
+                ) {
+                    Text(
+                        if (capturedErrors.isEmpty()) "Bug & Error Lab"
+                        else "Bug Lab (${capturedErrors.size})"
+                    )
+                }
+            }
+
+            if (analyticsSubTab == 1) {
+                DiagnosticsBugLabPanel(
+                    events = capturedErrors,
+                    cacheStatus = cacheStatus,
+                    triagingEventIds = triagingEventIds,
+                    feedbackMessage = diagnosticsMessage,
+                    onDismissFeedback = { viewModel.clearDiagnosticsMessage() },
+                    onKillServer = {
+                        viewModel.stopPlayback()
+                        viewModel.setManualOfflineMode(true)
+                    },
+                    onStartServer = { viewModel.setManualOfflineMode(false) },
+                    onSyncNow = { viewModel.syncOfflineCacheNow() },
+                    onLogFinding = { title, severity, category, targetPath, detail, reproSteps, runAiTriage ->
+                        viewModel.recordManualBugFinding(
+                            title = title,
+                            severity = severity,
+                            category = category,
+                            targetPath = targetPath,
+                            detail = detail,
+                            reproSteps = reproSteps,
+                            runAiTriage = runAiTriage
+                        )
+                    },
+                    onRunAiTriage = { event -> viewModel.runAiTriageOnEvent(event) },
+                    onRemoveEvent = { eventId -> viewModel.removeCapturedError(eventId) },
+                    onClearAll = { viewModel.clearCapturedErrors() },
+                    onSuppressNextLock = { viewModel.suppressNextBackgroundLock() }
+                )
+            } else {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 listOf(7 to "7 Days", 14 to "14 Days", 30 to "30 Days").forEachIndexed { idx, (days, label) ->
                     SegmentedButton(
                         selected = windowDays == days,
@@ -574,6 +638,31 @@ fun ActivityAnalyticsScreen(
                 activities = activities,
                 tracksCount = tracks.size
             )
+
+            if (hasMoreActivities) {
+                OutlinedButton(
+                    onClick = {
+                        haptics.tap()
+                        viewModel.loadMoreActivities()
+                    },
+                    enabled = !isLoadingMoreActivities,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("load_more_activities_button")
+                ) {
+                    if (isLoadingMoreActivities) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Loading older activity...")
+                    } else {
+                        Text("Load Older Activity")
+                    }
+                }
+            }
+            }
         }
     }
 }

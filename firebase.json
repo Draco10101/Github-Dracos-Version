@@ -2,7 +2,8 @@
   "firestore": [
     {
       "database": "ai-studio-android-cyberlab-759767c5-9829-48d9-8272-1490edba5365",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
     }
   ],
   "emulators": {

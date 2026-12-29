@@ -89,6 +89,8 @@ fun MusicStudioScreen(
     val composedCachedAtMs by viewModel.composedTrackCachedAtMs.collectAsStateWithLifecycle()
     val playbackState by viewModel.synthPlaybackState.collectAsStateWithLifecycle()
     val savedTracksState by viewModel.tracksState.collectAsStateWithLifecycle()
+    val hasMoreTracks by viewModel.hasMoreTracks.collectAsStateWithLifecycle()
+    val isLoadingMoreTracks by viewModel.isLoadingMoreTracks.collectAsStateWithLifecycle()
     val cachedAiMusicItems by viewModel.cachedAiMusicItems.collectAsStateWithLifecycle()
     val cacheStatus by viewModel.cacheStatus.collectAsStateWithLifecycle()
     val actionMessage by viewModel.musicActionMessage.collectAsStateWithLifecycle()
@@ -557,6 +559,29 @@ fun MusicStudioScreen(
                                             tint = MaterialTheme.colorScheme.error
                                         )
                                     }
+                                }
+                            }
+                        }
+                        if (hasMoreTracks) {
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.tap()
+                                    viewModel.loadMoreTracks()
+                                },
+                                enabled = !isLoadingMoreTracks,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("load_more_tracks_button")
+                            ) {
+                                if (isLoadingMoreTracks) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Loading more tracks...")
+                                } else {
+                                    Text("Load More Tracks")
                                 }
                             }
                         }

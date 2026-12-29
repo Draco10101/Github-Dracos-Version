@@ -6,6 +6,9 @@
     <cache-path
         name="csv_exports"
         path="csv_exports/" />
+    <cache-path
+        name="bug_reports"
+        path="bug_reports/" />
     <files-path
         name="profile_avatars"
         path="avatars/" />

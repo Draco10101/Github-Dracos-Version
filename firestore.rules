@@ -22,7 +22,7 @@ service cloud.firestore {
     }
 
     function isOwner(userId) {
-      return request.auth.uid == userId;
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function isValidUserProfile(data) {
@@ -84,10 +84,10 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get, list: if isSignedIn() && isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
 
-      allow create: if isSignedIn() &&
-                       isOwner(userId) &&
+      allow create: if isOwner(userId) &&
                        isValidId(userId) &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll([
@@ -101,26 +101,26 @@ service cloud.firestore {
                        ]) &&
                        isValidUserProfile(incoming());
 
-      allow update: if isSignedIn() &&
-                       isOwner(userId) &&
+      allow update: if isOwner(userId) &&
                        isValidId(userId) &&
                        isValidUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt >= existing().updatedAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'displayName', 'email', 'preferredTheme', 'preferredLanguage',
+                         'displayName', 'preferredTheme', 'preferredLanguage',
                          'defaultMusicStyle', 'sidebarAutoFetch', 'immersiveWeb', 'jwtUsername',
                          'passkeysAuthEnabled', 'alwaysOnlineAccountServer', 'updatedAt'
                        ]);
 
-      allow delete: if isSignedIn() && isOwner(userId) && isValidId(userId);
+      allow delete: if isOwner(userId) && isValidId(userId);
 
       match /activities/{activityId} {
-        allow get: if isSignedIn() && isOwner(userId) && isValidId(activityId);
-        allow list: if isSignedIn() && isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(activityId);
+        allow list: if isOwner(userId);
 
-        allow create: if isSignedIn() &&
-                         isOwner(userId) &&
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
                          isValidId(activityId) &&
                          incoming().userId == request.auth.uid &&
                          incoming().keys().hasAll(['userId', 'actionType', 'title', 'detail', 'topic', 'createdAt']) &&
@@ -128,15 +128,15 @@ service cloud.firestore {
                          isValidActivity(incoming());
 
         allow update: if false;
-        allow delete: if isSignedIn() && isOwner(userId) && isValidId(activityId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(activityId);
       }
 
       match /tracks/{trackId} {
-        allow get: if isSignedIn() && isOwner(userId) && isValidId(trackId);
-        allow list: if isSignedIn() && isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(trackId);
+        allow list: if isOwner(userId);
 
-        allow create: if isSignedIn() &&
-                         isOwner(userId) &&
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
                          isValidId(trackId) &&
                          incoming().userId == request.auth.uid &&
                          incoming().keys().hasAll([
@@ -150,15 +150,15 @@ service cloud.firestore {
                          isValidTrack(incoming());
 
         allow update: if false;
-        allow delete: if isSignedIn() && isOwner(userId) && isValidId(trackId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(trackId);
       }
 
       match /devices/{deviceId} {
-        allow get: if isSignedIn() && isOwner(userId) && isValidId(deviceId);
-        allow list: if isSignedIn() && isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(deviceId);
+        allow list: if isOwner(userId);
 
-        allow create: if isSignedIn() &&
-                         isOwner(userId) &&
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
                          isValidId(deviceId) &&
                          incoming().userId == request.auth.uid &&
                          incoming().keys().hasAll([
@@ -175,12 +175,13 @@ service cloud.firestore {
                          ]) &&
                          isValidRegisteredDevice(incoming());
 
-        allow update: if isSignedIn() &&
-                         isOwner(userId) &&
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
                          isValidId(deviceId) &&
                          isValidRegisteredDevice(incoming()) &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt >= existing().updatedAt &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'deviceName', 'manufacturer', 'model', 'osVersion',
                            'sdkInt', 'securityPatch', 'firmwareBuild', 'appVersion',
@@ -188,7 +189,7 @@ service cloud.firestore {
                            'passkeysReady', 'updatedAt'
                          ]);
 
-        allow delete: if isSignedIn() && isOwner(userId) && isValidId(deviceId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(deviceId);
       }
     }
   }

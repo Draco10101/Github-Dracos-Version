@@ -25,6 +25,9 @@ interface CyberLabDao {
     @Query("UPDATE cached_activities SET pendingSync = 0 WHERE userId = :userId AND id = :id")
     suspend fun markActivitySynced(userId: String, id: String)
 
+    @Query("UPDATE cached_activities SET pendingSync = 0 WHERE userId = :userId AND id IN (:ids)")
+    suspend fun markActivitiesSynced(userId: String, ids: List<String>)
+
     @Query("DELETE FROM cached_activities WHERE userId = :userId AND pendingSync = 0")
     suspend fun clearSyncedActivities(userId: String)
 
@@ -53,6 +56,9 @@ interface CyberLabDao {
 
     @Query("UPDATE cached_tracks SET pendingSync = 0 WHERE userId = :userId AND id = :id")
     suspend fun markTrackSynced(userId: String, id: String)
+
+    @Query("UPDATE cached_tracks SET pendingSync = 0 WHERE userId = :userId AND id IN (:ids)")
+    suspend fun markTracksSynced(userId: String, ids: List<String>)
 
     @Query("DELETE FROM cached_tracks WHERE userId = :userId AND pendingSync = 0")
     suspend fun clearSyncedTracks(userId: String)

@@ -13,6 +13,10 @@ import com.example.audio.CyberSynthEngine
 import com.example.audio.SynthPlaybackState
 import com.example.data.ai.CyberAiService
 import com.example.data.auth.JwtAuthGateway
+import com.example.data.diagnostics.AppErrorRecorder
+import com.example.data.diagnostics.CapturedErrorEvent
+import com.example.data.diagnostics.ErrorSeverity
+import com.example.data.diagnostics.ErrorSource
 import com.example.data.local.DeviceFirmwareSnapshot
 import com.example.data.local.DeviceIdentityStore
 import com.example.data.local.DeviceSyncPreferences
@@ -39,8 +43,11 @@ import com.example.security.CyberLabBiometricManager
 import com.example.security.GooglePasskeyManager
 import com.example.security.PasskeyRegistrationOutcome
 import com.example.voice.CyberLabVoiceCommand
+import com.example.voice.NavigationDirection
+import com.example.voice.ServerVoiceAction
 import com.example.voice.SidebarVoiceAction
 import com.example.voice.VoiceCommandParser
+import com.example.voice.WorkspaceModeVoiceTarget
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -151,6 +158,113 @@ class CyberLabViewModel(
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = UiState.Loading
         )
+
+    val hasMoreActivities: StateFlow<Boolean> = repository.hasMoreActivities
+    val isLoadingMoreActivities: StateFlow<Boolean> = repository.isLoadingMoreActivities
+    val hasMoreTracks: StateFlow<Boolean> = repository.hasMoreTracks
+    val isLoadingMoreTracks: StateFlow<Boolean> = repository.isLoadingMoreTracks
+
+    val capturedErrors: StateFlow<List<CapturedErrorEvent>> = AppErrorRecorder.events
+    private val _analyticsSubTab = MutableStateFlow(0) // 0 = Telemetry, 1 = Bug & Error Lab
+    val analyticsSubTab: StateFlow<Int> = _analyticsSubTab.asStateFlow()
+    private val _triagingEventIds = MutableStateFlow<Set<String>>(emptySet())
+    val triagingEventIds: StateFlow<Set<String>> = _triagingEventIds.asStateFlow()
+    private val _diagnosticsMessage = MutableStateFlow<String?>(null)
+    val diagnosticsMessage: StateFlow<String?> = _diagnosticsMessage.asStateFlow()
+
+    fun selectAnalyticsSubTab(index: Int) {
+        _analyticsSubTab.value = index.coerceIn(0, 1)
+    }
+
+    fun recordManualBugFinding(
+        title: String,
+        severity: ErrorSeverity,
+        category: String,
+        targetPath: String,
+        detail: String,
+        reproSteps: String,
+        runAiTriage: Boolean = false
+    ) {
+        val cleanTitle = title.trim().ifBlank { "Untitled Research Finding" }
+        val event = AppErrorRecorder.record(
+            severity = severity,
+            source = ErrorSource.MANUAL_FINDING,
+            title = cleanTitle,
+            detail = detail,
+            targetPath = targetPath,
+            category = category,
+            reproSteps = reproSteps
+        )
+        _diagnosticsMessage.value = "Logged ${severity.label} finding: $cleanTitle"
+        viewModelScope.launch {
+            repository.logActivity(
+                userId = currentUserId,
+                actionType = "FILE_EDIT",
+                title = "Bug Finding: $cleanTitle",
+                detail = "[${severity.label}] $category ${if (targetPath.isNotBlank()) "• $targetPath" else ""}".trim(),
+                topic = "Bug & Error Lab"
+            )
+        }
+        if (runAiTriage) {
+            runAiTriageOnEvent(event)
+        }
+    }
+
+    fun runAiTriageOnEvent(event: CapturedErrorEvent) {
+        if (event.id in _triagingEventIds.value) return
+        viewModelScope.launch {
+            _triagingEventIds.value = _triagingEventIds.value + event.id
+            val result = aiService.analyzeBugOrErrorReport(
+                title = event.title,
+                category = event.category,
+                detail = event.detail,
+                targetPath = event.targetPath,
+                reproSteps = event.reproSteps,
+                currentSeverity = event.severity.label
+            )
+            _triagingEventIds.value = _triagingEventIds.value - event.id
+            result.fold(
+                onSuccess = { analysis ->
+                    AppErrorRecorder.attachAiTriage(event.id, analysis)
+                    _diagnosticsMessage.value = "AI triage complete for \"${event.title}\" (${analysis.severity})."
+                },
+                onFailure = { err ->
+                    _diagnosticsMessage.value = err.localizedMessage ?: "AI triage failed."
+                }
+            )
+        }
+    }
+
+    fun removeCapturedError(eventId: String) {
+        AppErrorRecorder.remove(eventId)
+    }
+
+    fun clearCapturedErrors() {
+        AppErrorRecorder.clearAll()
+        _diagnosticsMessage.value = "Cleared all captured errors and research findings."
+    }
+
+    fun clearDiagnosticsMessage() {
+        _diagnosticsMessage.value = null
+    }
+
+    fun loadMoreActivities() {
+        viewModelScope.launch {
+            repository.loadMoreActivities(currentUserId)
+                .onFailure { err ->
+                    _profileSaveMessage.value = err.localizedMessage ?: "Failed to load older activity."
+                }
+        }
+    }
+
+    fun loadMoreTracks() {
+        viewModelScope.launch {
+            repository.loadMoreTracks(currentUserId)
+                .onFailure { err ->
+                    _musicActionMessage.value = err.localizedMessage ?: "Failed to load more tracks."
+                }
+        }
+    }
 
     val synthPlaybackState: StateFlow<SynthPlaybackState> = synthEngine.playbackState
 
@@ -764,6 +878,7 @@ class CyberLabViewModel(
 
     fun handleVoiceCommand(
         command: CyberLabVoiceCommand,
+        currentTab: CyberLabTab = CyberLabTab.WORKSPACE,
         onNavigateTab: (CyberLabTab) -> Unit
     ) {
         val summary = VoiceCommandParser.describe(command)
@@ -801,6 +916,81 @@ class CyberLabViewModel(
             }
             is CyberLabVoiceCommand.NavigateTab -> {
                 onNavigateTab(command.tab)
+            }
+            is CyberLabVoiceCommand.MoveDirection -> {
+                val tabs = CyberLabTab.entries
+                val currentIdx = tabs.indexOf(currentTab).coerceAtLeast(0)
+                when (command.direction) {
+                    NavigationDirection.RIGHT -> {
+                        val next = tabs[(currentIdx + 1) % tabs.size]
+                        onNavigateTab(next)
+                        _voiceStatusBanner.value = "Moved right → ${next.name.lowercase().replaceFirstChar { it.titlecase() }}"
+                    }
+                    NavigationDirection.LEFT -> {
+                        val prev = tabs[(currentIdx - 1 + tabs.size) % tabs.size]
+                        onNavigateTab(prev)
+                        _voiceStatusBanner.value = "Moved left ← ${prev.name.lowercase().replaceFirstChar { it.titlecase() }}"
+                    }
+                    NavigationDirection.BACK -> {
+                        if (_isSidebarOpen.value) {
+                            setSidebarOpen(false)
+                            _voiceStatusBanner.value = "Closed sidebar"
+                        } else if (currentIdx > 0) {
+                            val prev = tabs[currentIdx - 1]
+                            onNavigateTab(prev)
+                            _voiceStatusBanner.value = "Moved back ← ${prev.name.lowercase().replaceFirstChar { it.titlecase() }}"
+                        } else {
+                            _voiceStatusBanner.value = "Already at Workspace home"
+                        }
+                    }
+                }
+            }
+            is CyberLabVoiceCommand.ServerControl -> {
+                when (command.action) {
+                    ServerVoiceAction.KILL -> {
+                        stopPlayback()
+                        setManualOfflineMode(true)
+                        _voiceStatusBanner.value = "Server stopped • Sync halted & offline mode active"
+                    }
+                    ServerVoiceAction.START -> {
+                        setManualOfflineMode(false)
+                        _voiceStatusBanner.value = "Server started • Online sync resumed"
+                    }
+                    ServerVoiceAction.SYNC_NOW -> {
+                        syncOfflineCacheNow()
+                        _voiceStatusBanner.value = "Syncing pending writes to account server"
+                    }
+                    ServerVoiceAction.STATUS -> {
+                        val status = cacheStatus.value
+                        val stateLabel = if (status.isOnline) "ONLINE" else "STOPPED/OFFLINE"
+                        val errCount = capturedErrors.value.size
+                        _voiceStatusBanner.value = "Server: $stateLabel • Pending: ${status.pendingSyncCount} • Errors: $errCount"
+                    }
+                }
+            }
+            is CyberLabVoiceCommand.SwitchWorkspaceMode -> {
+                onNavigateTab(CyberLabTab.WORKSPACE)
+                when (command.target) {
+                    WorkspaceModeVoiceTarget.LIVE_WEB -> {
+                        setWorkspaceMode(WorkspaceMode.LIVE_WEB)
+                    }
+                    WorkspaceModeVoiceTarget.CODE_STUDIO -> {
+                        if (!deviceSyncPrefs.value.powerUsersEnabled) {
+                            viewModelScope.launch {
+                                onSetPowerUsersEnabled(true)
+                                setWorkspaceMode(WorkspaceMode.CODE_STUDIO)
+                            }
+                            _voiceStatusBanner.value = "Enabled Power Users & switched to Code Studio"
+                        } else {
+                            setWorkspaceMode(WorkspaceMode.CODE_STUDIO)
+                        }
+                    }
+                }
+            }
+            is CyberLabVoiceCommand.OpenDiagnosticsLab -> {
+                selectAnalyticsSubTab(1)
+                onNavigateTab(CyberLabTab.ANALYTICS)
+                _voiceStatusBanner.value = "Opened Bug & Error Lab (${capturedErrors.value.size} items)"
             }
             is CyberLabVoiceCommand.SidebarControl -> {
                 when (command.action) {
@@ -920,14 +1110,20 @@ class CyberLabViewModel(
             viewModelScope.launch {
                 onSetAlwaysOnlineAccountServer(enabled)
                 repository.setCloudNetworkEnabled(enabled)
-                repository.updateAlwaysOnlineAccountServer(currentUserId, enabled)
                 val snapshot = deviceSnapshotProvider()
                 _currentDeviceId.value = snapshot.deviceId
                 _currentDeviceFirmwareSummary.value = snapshot.compactFirmwareLabel()
+                repository.updateAlwaysOnlineAccountServerAndLog(
+                    userId = currentUserId,
+                    enabled = enabled,
+                    activityTitle = if (enabled) "Enabled Always-Online Server" else "Paused Always-Online Server",
+                    activityDetail = "${snapshot.deviceName} • ${snapshot.compactFirmwareLabel()}",
+                    activityTopic = "Account Server Sync"
+                )
                 syncCurrentDeviceInternal(
                     snapshot = snapshot,
                     alwaysOnlineEnabled = enabled,
-                    logActivityEvent = true
+                    logActivityEvent = false
                 )
                 if (enabled) {
                     onSchedulePeriodicSync()
@@ -948,18 +1144,9 @@ class CyberLabViewModel(
             alwaysRequireOnDisable = true
         ) {
             viewModelScope.launch {
-                val res = repository.unregisterDevice(currentUserId, deviceId)
+                val res = repository.unregisterDeviceAndLog(currentUserId, deviceId)
                 _profileSaveMessage.value = res.fold(
-                    onSuccess = {
-                        repository.logActivity(
-                            userId = currentUserId,
-                            actionType = "AUTH_EVENT",
-                            title = "Unregistered Device",
-                            detail = "Removed device $deviceId from always-online account server",
-                            topic = "Registered Devices"
-                        )
-                        "Device removed from registered account list."
-                    },
+                    onSuccess = { "Device removed from registered account list." },
                     onFailure = { it.localizedMessage ?: "Failed to remove registered device." }
                 )
             }
@@ -1330,13 +1517,12 @@ class CyberLabViewModel(
             val manager = biometricManager ?: return@verifyDeviceAuthThenRun
             viewModelScope.launch {
                 manager.setPasskeysAuthEnabled(currentUserId, enabled)
-                repository.updatePasskeysEnabled(currentUserId, enabled)
-                repository.logActivity(
+                repository.updatePasskeysEnabledAndLog(
                     userId = currentUserId,
-                    actionType = "AUTH_EVENT",
-                    title = if (enabled) "Enabled Google Passkeys" else "Disabled Google Passkeys",
-                    detail = "Passkeys auth preference updated in account security settings",
-                    topic = "Passkeys Auth"
+                    enabled = enabled,
+                    activityTitle = if (enabled) "Enabled Google Passkeys" else "Disabled Google Passkeys",
+                    activityDetail = "Passkeys auth preference updated in account security settings",
+                    activityTopic = "Passkeys Auth"
                 )
                 _profileSaveMessage.value = if (enabled) {
                     "Google Passkeys sign-in enabled."
@@ -1373,13 +1559,12 @@ class CyberLabViewModel(
                             enabled = true,
                             credentialId = outcome.credentialId
                         )
-                        repository.updatePasskeysEnabled(currentUserId, true)
-                        repository.logActivity(
+                        repository.updatePasskeysEnabledAndLog(
                             userId = currentUserId,
-                            actionType = "AUTH_EVENT",
-                            title = "Registered Google Passkey",
-                            detail = "Credential ID ${outcome.credentialId.take(16)}...",
-                            topic = "Passkeys Auth"
+                            enabled = true,
+                            activityTitle = "Registered Google Passkey",
+                            activityDetail = "Credential ID ${outcome.credentialId.take(16)}...",
+                            activityTopic = "Passkeys Auth"
                         )
                         _profileSaveMessage.value = "Google Passkey created and enabled for your account."
                     }
@@ -1943,13 +2128,12 @@ class CyberLabViewModel(
             if (response.token != null) {
                 _activeJwtToken.value = response.token
                 _customJwtDecoded.value = jwtGateway.decodeJwtForDisplay(response.token)
-                repository.updateJwtUsername(currentUserId, username)
-                repository.logActivity(
+                repository.updateJwtUsernameAndLog(
                     userId = currentUserId,
-                    actionType = "AUTH_EVENT",
-                    title = "JWT Registered ($username)",
-                    detail = "Issued HS256 Bearer token via POST /api/auth/register",
-                    topic = "JWT Auth"
+                    jwtUsername = username,
+                    activityTitle = "JWT Registered ($username)",
+                    activityDetail = "Issued HS256 Bearer token via POST /api/auth/register",
+                    activityTopic = "JWT Auth"
                 )
             }
             _endpointLogs.value = (listOf(response) + _endpointLogs.value).take(10)
@@ -2005,26 +2189,20 @@ class CyberLabViewModel(
         immersiveWeb: Boolean
     ) {
         viewModelScope.launch {
-            val res = repository.updatePreferences(
+            val res = repository.updatePreferencesAndLog(
                 userId = currentUserId,
                 displayName = displayName,
                 preferredTheme = preferredTheme,
                 preferredLanguage = preferredLanguage,
                 defaultMusicStyle = defaultMusicStyle,
                 sidebarAutoFetch = sidebarAutoFetch,
-                immersiveWeb = immersiveWeb
+                immersiveWeb = immersiveWeb,
+                activityTitle = "Updated Profile Preferences",
+                activityDetail = "Theme=$preferredTheme, Lang=$preferredLanguage, Music=$defaultMusicStyle",
+                activityTopic = "User Preferences"
             )
             _profileSaveMessage.value = res.fold(
-                onSuccess = {
-                    repository.logActivity(
-                        userId = currentUserId,
-                        actionType = "AUTH_EVENT",
-                        title = "Updated Profile Preferences",
-                        detail = "Theme=$preferredTheme, Lang=$preferredLanguage, Music=$defaultMusicStyle",
-                        topic = "User Preferences"
-                    )
-                    "Preferences synced to protected Firestore profile."
-                },
+                onSuccess = { "Preferences synced to protected Firestore profile." },
                 onFailure = { it.localizedMessage ?: "Failed to save preferences." }
             )
         }

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -98,6 +99,8 @@ fun ProfileAuthScreen(
     val isGitHubSyncInFlight by viewModel.isGitHubSyncInFlight.collectAsStateWithLifecycle()
     val avatarUri by viewModel.avatarUri.collectAsStateWithLifecycle()
     val isPasskeyCreationInFlight by viewModel.isPasskeyCreationInFlight.collectAsStateWithLifecycle()
+    val hasMoreActivities by viewModel.hasMoreActivities.collectAsStateWithLifecycle()
+    val isLoadingMoreActivities by viewModel.isLoadingMoreActivities.collectAsStateWithLifecycle()
     val fragmentActivity = remember(context) { context.findFragmentActivity() }
 
     val profile = (profileState as? UiState.Success)?.data
@@ -669,6 +672,30 @@ fun ProfileAuthScreen(
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
+                                        }
+                                    }
+                                }
+                                if (hasMoreActivities) {
+                                    Spacer(Modifier.height(4.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            haptics.tap()
+                                            viewModel.loadMoreActivities()
+                                        },
+                                        enabled = !isLoadingMoreActivities,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("profile_load_more_activities_button")
+                                    ) {
+                                        if (isLoadingMoreActivities) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Loading older activity...")
+                                        } else {
+                                            Text("Load Older Activity")
                                         }
                                     }
                                 }

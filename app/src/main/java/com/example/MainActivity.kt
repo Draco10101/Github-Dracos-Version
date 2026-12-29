@@ -279,7 +279,7 @@ private fun AuthenticatedCyberLabShell(
     val speechController = remember(context, viewModel) {
         CyberLabSpeechRecognizerController(context) { command, _ ->
             haptics.confirm()
-            viewModel.handleVoiceCommand(command) { targetTab ->
+            viewModel.handleVoiceCommand(command, currentTab = selectedTab) { targetTab ->
                 selectedTab = targetTab
             }
         }

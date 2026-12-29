@@ -345,3 +345,251 @@ test("RegisteredDevice: owner registers, updates firmware sync, lists, and delet
   );
 });
 
+test("Hardened rules: user enumeration, immutable email, backdated updatedAt, and invalid IDs fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+  const older = new Date(Date.now() - 10000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice Cyber",
+      email: "alice@example.com",
+      preferredTheme: "CYBER_DARK",
+      preferredLanguage: "Kotlin",
+      defaultMusicStyle: "Synthwave",
+      sidebarAutoFetch: true,
+      immersiveWeb: false,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Listing /users collection is explicitly denied to block enumeration
+  await assertFails(aliceDb.collection("users").get());
+
+  // Mutating email after profile creation fails
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      email: "spoofed@example.com",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Backdating updatedAt on UserProfile fails
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      preferredLanguage: "Rust",
+      updatedAt: older,
+    })
+  );
+
+  // Register device and reject backdated updatedAt
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("dev_mono_1").set({
+      userId: ALICE_UID,
+      deviceName: "Pixel 9",
+      manufacturer: "Google",
+      model: "Pixel 9",
+      osVersion: "Android 16",
+      sdkInt: 36,
+      securityPatch: "2026-12-01",
+      firmwareBuild: "BP2A.261205.001",
+      appVersion: "1.0",
+      syncStatus: "ONLINE_SYNCED",
+      alwaysOnlineEnabled: true,
+      biometricProtected: true,
+      passkeysReady: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("dev_mono_1").update({
+      firmwareBuild: "OLD.BUILD",
+      updatedAt: older,
+    })
+  );
+
+  // Invalid parent userId (poisoned ID) fails single-doc get/write
+  const poisonedUid = "bad.user$id";
+  const poisonedDb = testEnv.authenticatedContext(poisonedUid).firestore();
+  await assertFails(poisonedDb.collection("users").doc(poisonedUid).get());
+  await assertFails(
+    poisonedDb.collection("users").doc(poisonedUid).collection("activities").doc("act_1").set({
+      userId: poisonedUid,
+      actionType: "FILE_EDIT",
+      title: "Poisoned",
+      detail: "Should fail",
+      topic: "main.kt",
+      createdAt: created,
+    })
+  );
+});
+
+test("Ordered and paginated queries succeed for owner and fail for other users", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const t1 = new Date(Date.now() - 4000);
+  const t2 = new Date(Date.now() - 2000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("activities").doc("act_old").set({
+      userId: ALICE_UID,
+      actionType: "FILE_EDIT",
+      title: "Older edit",
+      detail: "First",
+      topic: "main.kt",
+      createdAt: t1,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("activities").doc("act_new").set({
+      userId: ALICE_UID,
+      actionType: "DOC_FETCH",
+      title: "Newer fetch",
+      detail: "Second",
+      topic: "auth.kt",
+      createdAt: t2,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("activities")
+      .orderBy("createdAt", "desc")
+      .limit(50)
+      .get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("tracks")
+      .orderBy("createdAt", "desc")
+      .limit(30)
+      .get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices")
+      .orderBy("updatedAt", "desc")
+      .limit(25)
+      .get()
+  );
+
+  // Cross-user ordered/limited queries fail
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("activities")
+      .orderBy("createdAt", "desc")
+      .limit(50)
+      .get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("tracks")
+      .orderBy("createdAt", "desc")
+      .limit(30)
+      .get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("devices")
+      .orderBy("updatedAt", "desc")
+      .limit(25)
+      .get()
+  );
+});
+
+test("Atomic WriteBatch operations succeed for owner and fail for other users", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+  const updated = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice Cyber",
+      preferredTheme: "CYBER_DARK",
+      preferredLanguage: "Kotlin",
+      defaultMusicStyle: "Synthwave",
+      sidebarAutoFetch: true,
+      immersiveWeb: false,
+      passkeysAuthEnabled: false,
+      alwaysOnlineAccountServer: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("dev_batch_1").set({
+      userId: ALICE_UID,
+      deviceName: "Pixel Fold",
+      manufacturer: "Google",
+      model: "Pixel Fold",
+      osVersion: "Android 15",
+      sdkInt: 35,
+      securityPatch: "2026-11-05",
+      firmwareBuild: "AP4A.250205.002",
+      appVersion: "1.0",
+      syncStatus: "ONLINE_SYNCED",
+      alwaysOnlineEnabled: true,
+      biometricProtected: true,
+      passkeysReady: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Owner batch: update preferences + log activity
+  const prefBatch = aliceDb.batch();
+  prefBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    preferredTheme: "SYSTEM",
+    updatedAt: updated,
+  });
+  prefBatch.set(
+    aliceDb.collection("users").doc(ALICE_UID).collection("activities").doc("act_batch_pref"),
+    {
+      userId: ALICE_UID,
+      actionType: "AUTH_EVENT",
+      title: "Updated Profile Preferences",
+      detail: "Theme=SYSTEM",
+      topic: "User Preferences",
+      createdAt: updated,
+    }
+  );
+  await assertSucceeds(prefBatch.commit());
+
+  // Owner batch: unregister device + log activity
+  const devBatch = aliceDb.batch();
+  devBatch.delete(aliceDb.collection("users").doc(ALICE_UID).collection("devices").doc("dev_batch_1"));
+  devBatch.set(
+    aliceDb.collection("users").doc(ALICE_UID).collection("activities").doc("act_batch_unreg"),
+    {
+      userId: ALICE_UID,
+      actionType: "AUTH_EVENT",
+      title: "Unregistered Device",
+      detail: "Removed dev_batch_1",
+      topic: "Registered Devices",
+      createdAt: updated,
+    }
+  );
+  await assertSucceeds(devBatch.commit());
+
+  // Cross-user batch rejected
+  const bobBatch = bobDb.batch();
+  bobBatch.update(bobDb.collection("users").doc(ALICE_UID), {
+    preferredTheme: "CYBER_LIGHT",
+    updatedAt: updated,
+  });
+  bobBatch.set(
+    bobDb.collection("users").doc(ALICE_UID).collection("activities").doc("act_bob_bad"),
+    {
+      userId: ALICE_UID,
+      actionType: "AUTH_EVENT",
+      title: "Hijack",
+      detail: "Should fail",
+      topic: "Security",
+      createdAt: updated,
+    }
+  );
+  await assertFails(bobBatch.commit());
+});
+
+

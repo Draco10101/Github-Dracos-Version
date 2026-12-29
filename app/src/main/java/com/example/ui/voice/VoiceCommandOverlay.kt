@@ -200,7 +200,7 @@ fun VoiceCommandHudBanner(
                             voiceState.isListening && voiceState.partialTranscript.isNotBlank() ->
                                 "\"${voiceState.partialTranscript}\""
                             voiceState.isListening ->
-                                "Try: \"Generate music synthwave\", \"Open sidebar\", \"Show history\", or \"Open profile\""
+                                "Try: \"Move right\", \"Move left\", \"Kill server\", \"Start server\", \"Bug lab\", or \"Open sidebar\""
                             !voiceState.errorMessage.isNullOrBlank() -> voiceState.errorMessage!!
                             !statusBanner.isNullOrBlank() -> statusBanner
                             else -> ""
@@ -235,11 +235,13 @@ fun VoiceCommandHudBanner(
                             .horizontalScroll(rememberScrollState())
                     ) {
                         listOf(
-                            "Generate music synthwave",
+                            "Move right",
+                            "Move left",
+                            "Kill server",
+                            "Start server",
+                            "Bug lab",
                             "Open sidebar",
-                            "Show history",
-                            "Close sidebar",
-                            "Open profile"
+                            "Generate music synthwave"
                         ).forEach { phrase ->
                             AssistChip(
                                 onClick = { onQuickVoiceCommand(phrase) },
