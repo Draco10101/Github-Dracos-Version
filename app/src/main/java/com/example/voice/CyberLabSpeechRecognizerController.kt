@@ -114,7 +114,7 @@ class CyberLabSpeechRecognizerController(
             lastTranscript = clean,
             lastCommandSummary = summary,
             errorMessage = if (command is CyberLabVoiceCommand.Unknown) {
-                "Say \"Generate music\", \"Open sidebar\", \"Search docs for ...\", or \"Open profile\"."
+                "Say \"Move right\", \"Kill server\", \"Bug lab\", \"Open sidebar\", or \"Generate music\"."
             } else {
                 null
             }
@@ -160,6 +160,18 @@ class CyberLabSpeechRecognizerController(
 
         override fun onError(error: Int) {
             val message = mapSpeechError(error)
+            if (error != SpeechRecognizer.ERROR_CLIENT &&
+                error != SpeechRecognizer.ERROR_NO_MATCH &&
+                error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+            ) {
+                com.example.data.diagnostics.AppErrorRecorder.record(
+                    severity = com.example.data.diagnostics.ErrorSeverity.LOW,
+                    source = com.example.data.diagnostics.ErrorSource.VOICE,
+                    title = "SpeechRecognizer error ($error)",
+                    detail = message,
+                    category = "Voice/Audio"
+                )
+            }
             _state.value = _state.value.copy(
                 isListening = false,
                 rmsLevelDb = 0f,
@@ -208,7 +220,7 @@ class CyberLabSpeechRecognizerController(
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required for voice commands."
         SpeechRecognizer.ERROR_NETWORK,
         SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Speech recognition network error."
-        SpeechRecognizer.ERROR_NO_MATCH -> "No voice command recognized. Try saying \"Open sidebar\" or \"Generate music\"."
+        SpeechRecognizer.ERROR_NO_MATCH -> "No voice command recognized. Try saying \"Move right\", \"Kill server\", or \"Open sidebar\"."
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy. Try again in a moment."
         SpeechRecognizer.ERROR_SERVER -> "Speech recognition service error."
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected. Tap the mic and speak clearly."

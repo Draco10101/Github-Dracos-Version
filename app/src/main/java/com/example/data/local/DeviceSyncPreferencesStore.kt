@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
 
 private val Context.deviceSyncPrefsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "cyberlab_device_sync_preferences"
@@ -78,7 +77,7 @@ object DeviceSyncPreferencesStore {
         }
         val saltBytes = ByteArray(16)
         SecureRandom().nextBytes(saltBytes)
-        val salt = Base64.getEncoder().encodeToString(saltBytes)
+        val salt = saltBytes.joinToString("") { "%02x".format(it) }
         val hash = sha256Hex("$salt:$pin")
         context.applicationContext.deviceSyncPrefsDataStore.edit { prefs ->
             prefs[pinSaltKey(userId)] = salt
